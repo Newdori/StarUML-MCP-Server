@@ -6,13 +6,14 @@ const fs = require("fs"), path = require("path"), readline = require("readline")
 const staruml = require("./staruml"), { isFullPath, HINT } = require("./paths");
 const { open } = require("./analyzer/project"), flow = require("./analyzer/flow"), classModel = require("./analyzer/model");
 const { SPEC, ROOT, TYPES, str, bool, obj, list } = require("./schema");
+const { build, pather } = require("./frames");
 const { check } = require("./validate"), { draft, report, refine, summary, describe } = require("./draft");
 const VERSION = require("../package.json").version, PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const TOOLS = {
   project_scan: { description: "1단계. 프로젝트의 진입점(HTTP, 화면 이벤트, 스케줄, 메시지, main 등)을 찾아 번호와 위치를 보여줍니다. 유스케이스·시퀀스·활동 다이어그램을 그릴 때 먼저 호출해 사용자의 요청에 맞는 기능을 고르세요.", inputSchema: obj({ project_root: ROOT, filter: str("이름이나 경로에 이 글자가 든 것만") }, ["project_root"]) },
   project_trace: { description: "진입점 하나를 따라가 호출 순서, 분기 흐름, 관련 코드를 줄 번호와 함께 보여줍니다. 초안의 이름을 다듬거나 직접 설계할 때 근거로 쓰세요.", inputSchema: obj({ project_root: ROOT, entry: str("project_scan 의 번호(E1)나 이름"), code: bool("관련 함수 원문도 포함(기본 false)") }, ["project_root", "entry"]) },
-  project_classes: { description: "클래스와 모듈의 속성, 메서드, 관계를 줄 번호와 함께 보여줍니다. 클래스 다이어그램에 넣을 클래스를 고를 때 쓰세요.", inputSchema: obj({ project_root: ROOT, filter: str("이름이나 경로에 이 글자가 든 것만") }, ["project_root"]) },
+  project_classes: { description: "클래스와 모듈의 속성, 메서드, 관계를 줄 번호와 함께 보여줍니다. 주석이 있으면 파일의 책임, 함수의 설명, 함수 묶음의 제목([…])도 나옵니다. 클래스 다이어그램에 넣을 클래스를 고르거나 함수를 기능별로 묶을 때 쓰세요.", inputSchema: obj({ project_root: ROOT, filter: str("이름이나 경로에 이 글자가 든 것만") }, ["project_root"]) },
   diagram_draft: {
     description: "2단계. 소스를 분석해 다이어그램 초안을 만들고 초안 번호(D1)와 항목 번호를 돌려줍니다. 유스케이스(usecase), 시퀀스(sequence), 활동(activity), 클래스(class, 개략/상세)를 지원합니다. 이어서 staruml_draw 를 부르세요.",
     inputSchema: obj({
@@ -35,7 +36,7 @@ const TOOLS = {
       save_as: SPEC.properties.save_as, output_dir: SPEC.properties.output_dir, new_project: SPEC.properties.new_project
     })
   },
-  staruml_draw_custom: { description: "고급. 초안으로 표현할 수 없을 때만 씁니다. 다이어그램 정의 전체를 직접 설계해 그립니다. include·extend, 비동기 메시지, par 상자, 동시 실행(fork·join), 객체 흐름, 신호, 포트, 파트, 연관 클래스, 패키지 등을 넣을 수 있습니다. 소스와 대조해 오류가 있으면 그리지 않습니다. 대부분은 diagram_draft 와 staruml_draw 로 충분합니다.", inputSchema: SPEC },
+  staruml_draw_custom: { description: "고급. 초안으로 표현할 수 없을 때만 씁니다. 다이어그램 정의 전체를 직접 설계해 그립니다. include·extend, 비동기 메시지, par 상자, 동시 실행(fork·join), 객체 흐름, 신호, 포트, 파트, 연관 클래스, 패키지 등을 넣을 수 있습니다. 소스와 대조해 오류가 있으면 그리지 않습니다. 시퀀스의 조건과 반복은 모두 frames 에 적습니다: 하나만 실행되는 갈래는 alt 하나로, 서로 무관한 if 는 각각 opt 로. 대부분은 diagram_draft 와 staruml_draw 로 충분합니다.", inputSchema: SPEC },
   staruml_export: { description: "StarUML 에 열려 있는 다이어그램을 PNG 로 저장합니다.", inputSchema: obj({ output_dir: str("저장할 폴더의 Windows 절대경로"), name: str("이 이름의 다이어그램만") }, ["output_dir"]) },
   staruml_status: { description: "StarUML 이 실행 중인지, 어떤 프로젝트가 열려 있는지 확인합니다.", inputSchema: obj({}) }
 };
@@ -43,6 +44,7 @@ const INSTRUCTIONS = `소스 코드를 근거로 이 PC 의 StarUML 5.0.2 에 UM
 1. project_scan 으로 진입점을 보고 사용자의 요청에 맞는 것을 고릅니다. (클래스 다이어그램은 project_classes)
 2. diagram_draft 로 초안을 만듭니다. 초안 번호와 항목 번호가 나옵니다.
 3. staruml_draw 에 초안 번호를 넣어 그립니다. labels 로 이름을 읽기 쉽게 바꿀 수 있습니다. 뜻이 분명하지 않으면 먼저 project_trace 를 code:true 로 불러 코드를 읽습니다.
+- staruml_draw_custom 으로 시퀀스를 직접 적을 때 조건과 반복은 메시지가 아니라 frames 에 적습니다. 하나만 실행되는 갈래는 alt 하나로 묶고, project_trace 의 ┌ ├ 묶음을 그대로 옮깁니다.
 - .uml 파일을 Write 나 스크립트로 직접 만들거나 고치지 마세요. 그림과 모델의 연결이 빠져 도형에 M 표시가 붙고, 바탕이 하얗게 되고, 편집할 때 StarUML 오류가 납니다. 파일이 필요하면 staruml_draw 의 save_as 를 쓰세요.
 - 도구가 실패하면 오류 내용을 사용자에게 그대로 알리세요. 다른 방법으로 파일을 만들어 대신하지 마세요.
 - '저장하지 못했습니다' 가 나오면 그림은 StarUML 창에 있으니 다시 그리지 말고, 확장자를 바꾸거나 복사하는 방법으로 우회하지 말고, 안내 문구를 사용자에게 전하세요.
@@ -62,12 +64,18 @@ const CALL = {
     const p = open(a.project_root), k = String(a.entry || "").toLowerCase(), e = p.entries.find(x => x.id.toLowerCase() === k || x.label.toLowerCase() === k) || p.entries.find(x => x.fn.name.toLowerCase() === k);
     if (!e) return { ok: false, text: `진입점을 찾지 못했습니다: ${a.entry}. project_scan 으로 번호를 확인하세요.` };
     const t = p.trace(e), o = flow.outline(p, e.fn);
-    const steps = t.steps.map(s => `${"  ".repeat(s.level)}${s.id} ${s.fromName} → ${s.toName}.${s.method}(${s.args})${s.branch ? ` [${s.branch}]` : ""}${s.loop ? ` *[${s.loop}]` : ""} | ${s.source}${s.ret ? ` | 반환 ${s.ret} ${s.retSource}` : ""}`);
-    return { ok: true, text: [`${describe(e)} | ${e.source}`, "", "호출 순서:", ...steps, "", "분기 흐름:", ...flow.print(o.tree, 1), ...(t.notes.length ? ["", ...t.notes] : []), ...(t.truncated ? ["", "더 깊은 호출은 생략했습니다."] : []), ...(a.code ? ["", "코드:", ...t.methods.slice(0, 12).map(m => `// ${m.fn.file}\n${p.source(m.fn).join("\n")}`)] : [])].join("\n") };
+    // 조건과 반복은 메시지마다 따로 적지 않고, frames 에 적을 상자 모양 그대로 보여 줍니다.
+    const boxes = build(t.steps.map(pather())), steps = t.steps.flatMap((s, i) => {
+      const n = i + 1, open = boxes.filter(f => f.operands.some(o => o.first <= n && n <= o.last)), pad = k => "│ ".repeat(k);
+      const head = open.flatMap((f, k) => f.operands.flatMap((o, j) => (o.first === n ? [`${pad(k)}${j ? "├" : `┌ ${f.type}`} [${o.guard}]`] : [])));
+      return [...head, `${pad(open.length)}${"  ".repeat(s.level)}${s.id} ${s.fromName} → ${s.toName}.${s.method}(${s.args}) | ${s.source}${s.ret ? ` | 반환 ${s.ret} ${s.retSource}` : ""}${s.doc ? ` | ${s.doc}` : ""}`];
+    });
+    return { ok: true, text: [`${describe(e)} | ${e.source}`, "", `호출 순서${boxes.length ? " (┌ 는 조건·반복 상자의 시작, ├ 는 같은 상자의 다음 갈래)" : ""}:`, ...steps, "", "분기 흐름:", ...flow.print(o.tree, 1), ...(t.notes.length ? ["", ...t.notes] : []), ...(t.truncated ? ["", "더 깊은 호출은 생략했습니다."] : []), ...(a.code ? ["", "코드:", ...t.methods.slice(0, 12).map(m => `// ${m.fn.file}\n${p.source(m.fn).join("\n")}`)] : [])].join("\n") };
   },
   async project_classes(a) {
     const m = classModel.build(open(a.project_root)), hit = m.items.filter(i => match(a.filter, `${i.name} ${i.file}`)), ids = new Set(hit.map(i => i.id));
-    const lines = hit.flatMap(i => [`${i.kind} ${i.name} | ${i.source}`, ...(i.literals && i.literals.length ? [`    값: ${i.literals.join(", ")}`] : []), ...i.attributes.map(x => `    ${x.visibility} ${x.name}: ${x.type} | ${x.line}`), ...i.operations.map(x => `    ${x.visibility} ${x.name}(${x.params})${x.returns ? ": " + x.returns : ""} | ${x.line}`)]);
+    const ops = i => { let cur = ""; return i.operations.flatMap(x => { const t = x.section && x.section !== cur ? [`    [${(cur = x.section)}]`] : []; return [...t, `    ${x.visibility} ${x.name}(${x.params})${x.returns ? ": " + x.returns : ""} | ${x.line}${x.doc ? ` | ${x.doc}` : ""}`]; }); };
+    const lines = hit.flatMap(i => [`${i.kind} ${i.name} | ${i.source}${i.doc ? ` | ${i.doc}` : ""}`, ...(i.literals && i.literals.length ? [`    값: ${i.literals.join(", ")}`] : []), ...i.attributes.map(x => `    ${x.visibility} ${x.name}: ${x.type} | ${x.line}`), ...ops(i)]);
     return { ok: true, text: `${clip(lines, 300)}\n\n관계:\n${clip(m.relations.filter(r => ids.has(r.from) || ids.has(r.to)).map(r => `${m.byId.get(r.from).name} -${r.type}${r.label ? `(${r.label}${r.multiplicity})` : ""}→ ${m.byId.get(r.to).name} | ${r.source}`), 150)}` };
   },
   async diagram_draft(a) {
@@ -79,7 +87,7 @@ const CALL = {
     if (a.definition && !a.draft_id) {
       if (!isFullPath(a.definition) || !fs.existsSync(a.definition)) return { ok: false, text: `definition 파일이 없습니다: ${a.definition}. ${HINT}` };
       let d; try { d = JSON.parse(fs.readFileSync(a.definition, "utf8")); } catch (e) { return { ok: false, text: `정의 파일을 읽지 못했습니다: ${e.message}` }; }
-      return draw({ project_root: d.project_root, model: d.model, diagrams: d.diagrams, save_as: a.save_as, output_dir: a.output_dir, new_project: a.new_project });
+      return draw({ project_root: d.project_root, model: d.model, diagrams: d.diagrams, save_as: a.save_as, output_dir: a.output_dir, new_project: a.new_project }, { saved: true });
     }
     const id = String(a.draft_id || "").trim().toUpperCase() || [...drafts.keys()].pop(), r = drafts.get(id);
     if (!r) return { ok: false, text: `초안 ${id || ""} 이 없습니다. diagram_draft 를 먼저 부르고, 돌려받은 초안 번호를 draft_id 에 넣으세요.` };
@@ -90,10 +98,10 @@ const CALL = {
     r.drawn = d.drawn;
     return { ok: d.ok, text: d.text + (ignored.length ? `\n\n반영하지 않은 번호: ${ignored.join(", ")}` : "") };
   },
-  async staruml_draw_custom(a) {
+  async staruml_draw_custom(a, how) {
     a = { ...a };
     if (typeof a.diagrams === "string") { try { a.diagrams = JSON.parse(a.diagrams); } catch { /* 검사에서 처리 */ } } // 배열을 문자열로 보내는 모델 대응
-    return draw(a);
+    return draw(a, how);
   },
   async staruml_export(a) {
     if (!isFullPath(a.output_dir)) return { ok: false, text: `output_dir 는 절대경로여야 합니다. ${HINT}` };
@@ -111,10 +119,10 @@ function keep(dir, a) { // 정의(JSON)를 남겨 두면 언제든 같은 그림
   const f = staruml.unique(dir, staruml.fileName(a.model), ".json"), { project_root, model, diagrams } = a;
   fs.writeFileSync(f, JSON.stringify({ project_root, model, diagrams }, null, 2), { flag: "wx" }); return `\n[정의] ${f}`;
 }
-async function draw(a) {
-  const { errors, assumed, warnings } = check(a);
+async function draw(a, { saved } = {}) {
+  const { errors, assumed, warnings, traced } = check(a, { saved });
   if (errors.length) return { ok: false, text: `오류 ${errors.length}건. 그리지 않았습니다. 고친 뒤 다시 호출하세요.\n- ${errors.slice(0, 20).join("\n- ")}` };
-  const tail = [["확인할 점", warnings], ["근거 없는 추정 (사용자에게 알리세요)", assumed]].filter(x => x[1].length).map(([t, l]) => `\n\n${t}:\n- ${l.join("\n- ")}`).join("");
+  const tail = [["확인할 점", warnings], ["스펙의 문구와 코드 근거", traced], ["근거 없는 추정 (사용자에게 알리세요)", assumed]].filter(x => x[1].length).map(([t, l]) => `\n\n${t}:\n- ${l.join("\n- ")}`).join("");
   let kept = a.output_dir ? keep(a.output_dir, a) : "";
   const r = await staruml.draw(a, { imageDir: a.output_dir }), lost = staruml.unsaved(r);
   if (lost && !kept) { try { kept = keep(path.dirname(a.save_as), a); } catch (e) { kept = `\n[안내] 정의도 저장하지 못했습니다: ${e.message}`; } }

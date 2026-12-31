@@ -3,12 +3,14 @@
 const fs = require("fs"), path = require("path");
 const { TYPES, MSG, FRAME, MULTI, LINK, NODE, CLASS_KIND, RELATION, LIMIT } = require("./schema"), { isFullPath, HINT } = require("./paths");
 
+const { unclear, dropped } = require("./frames");
 const NAMELESS = ["start", "end", "merge", "fork", "join", "flowend"]; // 이름을 그리지 않는 노드
 const isStr = v => typeof v === "string" && v.trim() !== "";
 const word = w => new RegExp(`(^|[^\\p{L}\\p{N}_$])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}_$])`, "u");
 
-function check(a) {
-  const errors = [], assumed = [], warnings = [], cache = new Map(), done = () => ({ errors, assumed, warnings });
+// saved: 전에 저장한 정의를 다시 그릴 때. 뜻이 모호한 곳도 그리되 확인할 점으로 알립니다.
+function check(a, { saved = false } = {}) {
+  const errors = [], assumed = [], warnings = [], traced = [], cache = new Map(), done = () => ({ errors, assumed, warnings, traced }), vague = saved ? warnings : errors;
   if (!isFullPath(a.project_root) || !fs.existsSync(a.project_root)) { errors.push(`project_root 는 실제로 있는 절대경로여야 합니다. ${HINT}`); return done(); }
   const root = fs.realpathSync(a.project_root);
   if (!isStr(a.model)) errors.push("model 이름이 없습니다.");
@@ -61,17 +63,23 @@ function check(a) {
       ids(g.participants, "participants", map, w);
       if (!Array.isArray(g.messages) || !g.messages.length) { errors.push(`${w}: messages 가 비어 있습니다.`); return; }
       limit(map.size, LIMIT.participants, w, "참여자가"); limit(g.messages.length, LIMIT.messages, w, "메시지가");
+      const before = errors.length;
       g.messages.forEach((m, i) => {
         const at = `${w} 메시지 ${i + 1}`;
         if (!ends(m, map, at)) return;
+        if (m.caption !== undefined && (!isStr(m.caption) || m.caption.length > 80)) { errors.push(`${at}: caption 은 80자 이하의 글이어야 합니다.`); return; }
         if (!MSG.includes(m.type)) { errors.push(`${at}: type 은 ${MSG.join(", ")} 중 하나입니다.`); return; }
+        if (isStr(m.caption) && (!isStr(m.text) || m.text.trim() === m.caption.trim())) { m.text = m.caption; evidence(m, `${at} '${m.caption}'`); return; } // 스펙에만 있는 메시지
         if (!isStr(m.text)) { errors.push(`${at}: text 가 없습니다.`); return; }
         const method = m.type === "call" || m.type === "async", name = m.text.trim().replace(/\(.*\)$/, "");
         if (method && !/^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(name)) { errors.push(`${at}: call 과 async 의 text 는 메서드명 하나여야 합니다: ${m.text}`); return; }
-        evidence(m, at, method ? name : "");
+        if (evidence(m, at, method ? name : "") && isStr(m.caption)) traced.push(`${at} '${m.caption}' = ${m.text} | ${m.source}`);
       });
       if (g.frame !== undefined && !isStr(g.frame)) errors.push(`${w}: frame 은 이름(문자열)이어야 합니다.`);
       if (g.frames !== undefined) checkFrames(g, w, errors);
+      if (errors.length > before) return;
+      if (!g.frames) vague.push(...unclear(g.messages).map(t => `${w}: ${t}`));
+      else for (const d of dropped(g)) vague.push(`${w} 메시지 ${d.no}: ${d.key} '${d.text}' 은 frames 에 없어 그려지지 않습니다. ${d.key} 를 지우고 frames 에 적으세요. 예: ${JSON.stringify(d.frame)}`);
     },
     usecase(g, w, map) {
       ids(g.actors, "actors", map, w);
@@ -105,6 +113,8 @@ function check(a) {
       const good = g.flows.filter((k, i) => ends(k, map, `${w} 흐름 ${i + 1}`)), start = kinds("start")[0];
       kinds("decision").forEach(n => { const o = good.filter(k => k.from === n.id); if (o.length < 2) errors.push(`${w}: 분기 '${n.name}' 에서 나가는 흐름이 2개 이상이어야 합니다.`); else if (o.some(k => !isStr(k.guard))) errors.push(`${w}: 분기 '${n.name}' 에서 나가는 흐름마다 guard 가 필요합니다.`); });
       for (const [kind, end, what] of [["fork", "from", "나가는"], ["join", "to", "들어오는"], ["merge", "to", "들어오는"]]) kinds(kind).forEach(n => { if (good.filter(k => k[end] === n.id).length < 2) errors.push(`${w}: ${kind} '${n.id}' 은 ${what} 흐름이 2개 이상이어야 합니다.`); });
+      const objects = new Set(kinds("object").map(n => n.id)); // 객체를 건네는 흐름은 갈래가 아닙니다.
+      g.nodes.forEach(n => { if (n && !["decision", "fork", "object"].includes(n.kind) && good.filter(k => k.from === n.id && !objects.has(k.to)).length > 1) vague.push(`${w}: '${n.name}' 에서 나가는 흐름이 둘 이상이라 뜻이 모호합니다. 조건에 따라 하나만 가면 decision 을, 동시에 가면 fork 를 사이에 넣으세요.`); });
       if (start) {
         const seen = new Set([start.id]), todo = [start.id];
         while (todo.length) { const id = todo.pop(); for (const k of good) if (k.from === id && !seen.has(k.to)) { seen.add(k.to); todo.push(k.to); } }

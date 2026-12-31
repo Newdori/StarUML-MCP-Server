@@ -508,7 +508,7 @@ class Project {
       for (const c of this.callsOf(f)) {
         if (steps.length >= maxSteps) { truncated = true; break; }
         const to = part(c.key, c.part, c.external);
-        const step = { id: `C${steps.length + 1}`, from: self.id, to: to.id, fromName: self.name, toName: to.name, method: c.name, args: c.args, branch: c.branch, loop: c.loop, guards: c.guards, source: c.source, level, parent, ret: "", retSource: "" };
+        const step = { id: `C${steps.length + 1}`, from: self.id, to: to.id, fromName: self.name, toName: to.name, method: c.name, args: c.args, branch: c.branch, loop: c.loop, guards: c.guards, doc: c.fn ? c.fn.doc : "", source: c.source, level, parent, ret: "", retSource: "" };
         if (c.fn) Object.assign(step, this.returnOf(c.fn));
         if (c.note) notes.add(c.note);
         steps.push(step);

@@ -43,3 +43,16 @@ test("네트워크에 접속하지 않고 설정도 받지 않음", () => {
   assert.ok(!plugin.userConfig && !server.env, "설정을 요구하면 사내 앱에서 서버가 빠질 수 있음"); assert.ok(fs.existsSync(server.args[0].replace("${CLAUDE_PLUGIN_ROOT}", ROOT)));
   assert.equal(plugin.version, require("../package.json").version, "배포할 때 두 파일의 version 을 함께 올릴 것"); assert.equal(market.plugins[0].name, plugin.name);
 });
+test("project_trace 는 갈래를 상자로 묶어 보여 준다", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "staruml5-test-"));
+  fs.writeFileSync(path.join(dir, "A.java"), "class P { void card() {} void bank() {} void etc() {} }\nclass A { private P p; public static void main(String[] a) { new A().run(1); }\n void run(int t) { if (t == 1) { p.card(); } else if (t == 2) { p.bank(); } else { p.etc(); } for (int i = 0; i < t; i++) { p.card(); } } }");
+  const text = (await CALL.project_trace({ project_root: dir, entry: "main" })).text; fs.rmSync(dir, { recursive: true });
+  assert.match(text, /┌ alt \[t == 1\]\n│ .*card[^\n]*\n├ \[t == 2\]\n│ .*bank[^\n]*\n├ \[그 외\]\n│ .*etc[^\n]*\n┌ loop \[int i = 0; i < t; i\+\+\]\n│ .*card/); assert.doesNotMatch(text, /\*\[|not \(/);
+});
+test("스킬: seq-diagram 은 부를 때만 쓰이고, 문서의 예시는 검사를 통과한다", () => {
+  const { check } = require("../src/validate"), read = n => fs.readFileSync(path.join(ROOT, "skills", n, "SKILL.md"), "utf8").replace(/\r\n/g, "\n"), head = s => /^---\n([^]*?)\n---\n/.exec(s)[1];
+  const seq = read("seq-diagram"), base = read("staruml-diagram"); assert.match(head(seq), /^name: seq-diagram$/m); assert.match(head(seq), /^disable-model-invocation: true$/m); assert.doesNotMatch(head(base), /disable-model-invocation/);
+  const spec = JSON.parse(/```json\n([^]*?)\n```/.exec(seq)[1]), r = check({ ...spec, project_root: fixture("shop-java") }); assert.deepEqual(r.errors, []); assert.deepEqual(r.warnings, []); assert.equal(r.assumed.length, 1); assert.equal(r.traced.length, 3);
+  assert.equal(JSON.parse(`{${/```json\n("frames"[^]*?)\n```/.exec(base)[1]}}`).frames[0].operands.length, 3);
+  assert.equal(require("../package.json").version, require("../.claude-plugin/plugin.json").version);
+});

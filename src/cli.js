@@ -28,7 +28,7 @@ async function main(argv) {
   if (cmd === "draw" && target) {
     const spec = JSON.parse(fs.readFileSync(abs(target), "utf8"));
     if (spec.project_root) spec.project_root = path.resolve(path.dirname(abs(target)), spec.project_root); // 상대경로는 정의 파일 기준
-    return show(await CALL.staruml_draw_custom({ ...spec, output_dir: abs(opt.out), save_as: abs(opt.save), new_project: opt["new-project"] }));
+    return show(await CALL.staruml_draw_custom({ ...spec, output_dir: abs(opt.out), save_as: abs(opt.save), new_project: opt["new-project"] }, { saved: true }));
   }
   if (cmd === "draft" && target) {
     const a = { project_root: abs(target), types: split(opt.types) || ["usecase", "sequence"], detail: opt.detail, entries: split(opt.entries), classes: split(opt.classes), max_diagrams: opt.max, model: opt.model, output_dir: abs(opt.out), save_as: abs(opt.save), new_project: opt["new-project"] };

@@ -2,7 +2,7 @@
 // 소스 정적 분석으로 다이어그램 정의의 초안을 만듭니다. 이름은 코드에 적힌 그대로이고,
 // MCP 클라이언트의 AI(Claude 등)는 번호와 새 이름만 보내 다듬습니다. 정의 전체를 다시 쓰게 하면 작은 모델은 중간에 망가뜨리기 때문입니다.
 const { open } = require("./analyzer/project");
-const { build, renumber } = require("./frames");
+const { build, pather, renumber } = require("./frames");
 const flow = require("./analyzer/flow"), classModel = require("./analyzer/model");
 const { TYPES, TYPE_LABEL, LIMIT } = require("./schema");
 const { check } = require("./validate");
@@ -58,8 +58,7 @@ class Drafter {
     if (removed || t.truncated) this.notes.push(`시퀀스 '${e.label}': ${removed ? `한 장에 담기 위해 안쪽 호출 ${removed}개를 뺐습니다.` : "더 깊은 호출은 생략했습니다."}`);
     const used = parts(), people = t.participants.filter(p => used.has(p.id)), names = new Set(people.map(p => p.name));
     let who = e.roles[0] || ACTOR[e.kind]; if (names.has(who)) who += " (액터)";
-    const messages = [{ from: "actor", to: people[0].id, type: "request", text: e.label, source: e.source }], paths = [[]], stack = [], within = new Map();
-    const pathOf = s => { if (!within.has(s)) within.set(s, [...(s.parent ? pathOf(s.parent) : []), ...s.guards.map(k => ({ kind: k.kind, text: cut(k.text, 30), other: k.other, key: `${s.parent ? s.parent.id : ""}:${k.chain}`, op: `${s.parent ? s.parent.id : ""}:${k.at}` }))]); return within.get(s); };
+    const messages = [{ from: "actor", to: people[0].id, type: "request", text: e.label, source: e.source }], paths = [[]], stack = [], pathOf = pather(t => cut(t, 30));
     const close = level => { while (stack.length && stack[stack.length - 1].level >= level) { const s = stack.pop(); if (s.ret && s.from !== s.to) { messages.push({ from: s.to, to: s.from, type: "return", text: s.ret, source: s.retSource }); paths.push(pathOf(s)); } } };
     for (const s of t.steps) {
       close(s.level); if (!keep.has(s.id)) continue;

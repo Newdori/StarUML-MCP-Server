@@ -35,3 +35,9 @@ test("가상 환경 경로는 Windows 경로로 적으라고 안내", { skip: pr
   await assert.rejects(async () => CALL.project_scan({ project_root: "/sessions/x/mnt/a" }), /Windows 경로/);
   assert.match((await CALL.staruml_export({ output_dir: "/sessions/x" })).text, /Windows 경로/);
 });
+test("스펙의 문구(caption): 메서드로 근거를 대고, 코드에 없으면 추정으로", () => {
+  const src = { source: J + "OrderController.java:19" };
+  const ok = check(base(seq({ caption: "주문 접수", text: "createOrder", ...src }))); assert.deepEqual(ok.errors, []); assert.match(ok.traced.join(), /'주문 접수' = createOrder/);
+  assert.match(err(seq({ caption: "주문 접수", text: "makeOrder", ...src })), /없는 이름/); assert.match(err(seq({ caption: "주문 접수" })), /'주문 접수': source/); assert.match(err(seq({ caption: "", text: "createOrder", ...src })), /caption 은/);
+  const guess = check(base(seq({ caption: "관리자에게 알림", assumed: true }))); assert.deepEqual(guess.errors, []); assert.match(guess.assumed.join(), /관리자에게 알림/);
+});

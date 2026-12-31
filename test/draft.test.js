@@ -25,7 +25,7 @@ function overlaps(g) {
   const lab = (c, t) => { if (c) labels.push({ t, x: c[0] - textWidth(t) / 2, y: c[1] - LABEL_H / 2, w: textWidth(t), h: LABEL_H }); };
   if (g.type === "sequence") {
     a.participants.forEach(p => lines.push({ pts: [[p.cx, 80], [p.cx, a.bottom]] })); const X = new Map(a.participants.map(p => [p.id, p.cx]));
-    a.messages.forEach((m, i) => { if (m.from !== m.to) lines.push({ pts: [[X.get(m.from), m.y], [X.get(m.to), m.y]] }); lab(m.label, `${i + 1} : ${m.text}${m.type === "call" ? `(${m.args || ""})` : ""}`); lab(m.stereo, `<<${m.type}>>`); });
+    a.messages.forEach((m, i) => { if (m.from !== m.to) lines.push({ pts: [[X.get(m.from), m.y], [X.get(m.to), m.y]] }); lab(m.label, `${i + 1} : ${m.caption || m.text}${m.type === "call" ? `(${(!m.caption && m.args) || ""})` : ""}`); lab(m.stereo, `<<${m.type}>>`); });
     // 조건·반복 상자: 테두리와 칸 사이 선, 왼쪽 위 꼬리표, 조건 글자
     a.frames.forEach((f, n) => {
       lines.push({ from: `상자${n + 1}`, pts: rim(f) }); f.operands.slice(1).forEach(o => lines.push({ from: `칸${n + 1}`, pts: [[f.x, o.y], [f.x + f.w, o.y]] }));
@@ -37,14 +37,19 @@ function overlaps(g) {
   } else {
     [...(a.nodes || []), ...(a.classes || []), ...(a.usecases || []), ...(a.actors || [])].forEach(n => { box.set(n.id, n); if (n.text) labels.push({ t: n.name, ...n.text }); });
     (a.flows || a.relations || a.links).forEach(l => { lines.push({ pts: l.points, from: l.from, to: l.to }); if (l.guard) lab(l.label, guardText(l.guard)); if (g.type === "class") { lab(l.labelAt, `-${l.label}`); lab(l.multAt, l.multiplicity); } if (g.type === "usecase" && l.label) lab(l.label, `<<${l.type}>>`); });
-    if (g.type === "activity") (a.lanes || []).forEach(l => { lines.push({ from: l.name, pts: rim(l) }); });
+    if (g.type === "activity") (a.lanes || []).forEach((l, k) => {
+      lines.push({ from: l.name, pts: rim(l), lane: true });
+      for (const n of a.nodes) if (["fork", "join"].includes(n.kind) && hit(n, l)) { // 막대는 이어진 노드가 있는 레인까지만 넘어갑니다.
+        const at = a.nodes.filter(x => x.id === n.id || a.flows.some(f => (f.from === n.id && f.to === x.id) || (f.to === n.id && f.from === x.id))).filter(x => x.id !== n.id).map(x => a.lanes.findIndex(q => hit(x, q))); if (k < Math.min(...at) || k > Math.max(...at)) bad.push(`막대 ${n.id} 가 상관없는 레인 '${l.name}' 까지 뻗음`);
+      }
+    });
     if (a.boundary) { lines.push({ from: "경계", pts: rim(a.boundary) }); labels.push({ t: a.boundary.name, x: a.boundary.x + a.boundary.w - textWidth(a.boundary.name) - 6, y: a.boundary.y + 4, w: textWidth(a.boundary.name), h: LABEL_H }); }
     (a.classes || []).forEach(c => { (c.ports || []).forEach(p => lab(p.nameAt, p.name)); });
     (a.relations || []).filter(l => l.viaPoints).forEach(l => lines.push({ from: l.from, to: l.via, pts: l.viaPoints }));
   }
   (a.notes || []).forEach((n, i) => { for (const [id, b] of box) if (hit(n, b)) bad.push(`메모 ${i + 1} 이 ${id} 와 겹침`); for (const l of lines) if (segments(l.pts).some(s => crosses(s[0], s[1], n))) bad.push(`메모 ${i + 1} 이 선 ${l.from}→${l.to || ""} 을 가림`); for (const x of labels) if (hit(n, x)) bad.push(`메모 ${i + 1} 이 '${x.t}' 을 가림`); });
   if (g.type === "class" || g.type === "activity") for (const l of lines) if (segments(l.pts).some(([p, q]) => p[0] !== q[0] && p[1] !== q[1])) bad.push(`선 ${l.from}→${l.to} 이 비스듬함`);
-  for (const l of lines) for (const [id, b] of box) if (![l.from, l.to].some(e => e === id || owner(g, e) === id) && segments(l.pts).some(s => crosses(s[0], s[1], { x: b.x + 2, y: b.y + 2, w: b.w - 4, h: b.h - 4 }))) bad.push(`선 ${l.from}→${l.to} 이 ${id} 를 가로지름`);
+  for (const l of lines) for (const [id, b] of box) if (!(l.lane && ["fork", "join"].includes(b.kind)) && ![l.from, l.to].some(e => e === id || owner(g, e) === id) && segments(l.pts).some(s => crosses(s[0], s[1], { x: b.x + 2, y: b.y + 2, w: b.w - 4, h: b.h - 4 }))) bad.push(`선 ${l.from}→${l.to} 이 ${id} 를 가로지름`);
   labels.forEach((x, i) => { for (const [id, b] of box) if (hit(x, b) && !within(g, id, x)) bad.push(`'${x.t}' 이 도형 ${id} 와 겹침`); for (const l of lines) if (![l.from, l.to].some(e => within(g, e, x)) && segments(l.pts).some(s => crosses(s[0], s[1], x))) bad.push(`'${x.t}' 이 선 ${l.from || ""}→${l.to || ""} 과 겹침`); labels.slice(i + 1).forEach(y => { if (hit(x, y)) bad.push(`'${x.t}' 과 '${y.t}' 겹침`); }); });
   return bad;
 }
@@ -136,7 +141,7 @@ test("스윔레인: 노드는 제 레인 안에, 막대는 이어진 흐름을 �
 });
 test("추가 도형 검사: 잘못된 연결을 거부", () => {
   const spec = require("./all-items"), edit = (i, fn) => { const s = JSON.parse(JSON.stringify(spec)); fn(s.diagrams[i]); return check(s).errors.join("\n"); };
-  assert.match(edit(1, g => { g.nodes[1].lane = "없음"; }), /lanes 에 없습니다/); assert.match(edit(1, g => { g.flows = g.flows.filter(f => f.from !== "fk" || f.to !== "s2"); }), /fork 'fk'/); assert.match(edit(1, g => { g.notes[0].target = "zz"; }), /target 'zz'/);
+  assert.match(edit(1, g => { g.nodes[1].lane = "없음"; }), /lanes 에 없습니다/); assert.match(edit(1, g => { g.flows = g.flows.filter(f => f.from !== "fk" || f.to === "s1"); }), /fork 'fk'/); assert.match(edit(1, g => { g.notes[0].target = "zz"; }), /target 'zz'/);
   assert.match(edit(3, g => { g.relations.push({ type: "connector", from: "p1", to: "p3", assumed: true }); }), /하나만/); assert.match(edit(3, g => { g.relations.push({ type: "association", from: "k", to: "cu", assumed: true }); }), /이을 수 없는/); assert.match(edit(3, g => { g.relations[5].via = "cu"; }), /via/);
   assert.match(edit(0, g => { g.links.push({ type: "include", from: "u1", to: "k", assumed: true }); }), /이을 수 없는/);
 });
@@ -157,3 +162,40 @@ test("열거형: 값을 읽고 메서드로 착각하지 않는다", () => proje
   const r = draft({ project_root: d, types: ["class"] }), c = Object.fromEntries(r.spec.diagrams[0].classes.map(x => [x.name, x])); assert.ok(Object.values(c).every(x => x.kind === "enum"));
   assert.deepEqual(Object.fromEntries(Object.entries(c).map(([k, x]) => [k, x.literals.join()])), { St: "NEW,PAID,SENT", Color: "Red,Green", Level: "Low,Mid", Kind: "A", Mode: "Idle,Run", Way: "UP,DOWN" }); assert.deepEqual(c.St.operations.map(o => o.name), ["done"]);
 }));
+// ── branch, loop 로 적은 정의 읽기 ──
+const { unclear, dropped } = require("../src/frames"), call = (branch, loop, from = "a", to = "b", type = "call") => ({ from, to, type, text: "x", branch, loop, assumed: true });
+const show = m => infer(m).map(f => `${f.type} ${f.operands.map(o => `${o.guard}=${o.first}${o.last > o.first ? `~${o.last}` : ""}`).join(" / ")}`);
+test("상자: 확실한 갈래는 alt 하나로 묶는다", () => {
+  for (const [m, want] of [
+    [[call("n > 1"), call("not (n > 1)")], ["alt n > 1=1 / 그 외=2"]],
+    [[call("t = 1"), call("t = 2"), call("t = 그 외")], ["alt t = 1=1 / t = 2=2 / t = 그 외=3"]],
+    [[call("회원"), call("회원 이고 쿠폰"), call("회원 이고 not (쿠폰)")], ["opt 회원=1~3", "alt 쿠폰=2 / 그 외=3"]],
+    [[call("있음", "항목마다"), call("else", "항목마다")], ["loop 항목마다=1~2", "alt 있음=1 / 그 외=2"]],
+    [[call("A"), call("그 외"), call("B"), call("not (B)")], ["alt A=1 / 그 외=2", "alt B=3 / 그 외=4"]],
+    [[call("A"), call(), call("A")], ["opt A=1", "opt A=3"]],
+    [[call(undefined, "L"), call("A", "L"), call("A")], ["loop L=1~2", "opt A=2", "opt A=3"]], // 반복의 경계에 걸친 조건
+    [[call("A"), call("B", undefined, "b", "c"), call(undefined, undefined, "a", "c")], ["opt A=1~2", "opt B=2"]]
+  ]) { assert.deepEqual(show(m), want); assert.deepEqual(unclear(m), [], want.join()); }
+});
+test("상자: 모호하면 고칠 frames 를 알려 주고, 그대로 넣으면 통과한다", () => {
+  const g = m => ({ type: "sequence", name: "s", participants: ["a", "b", "c"].map(id => ({ id, name: id })), messages: m }), run_ = (d, o) => check({ project_root: fixture("shop-java"), model: "m", diagrams: [d] }, o);
+  for (const [m, why, ways] of [[[call("카드"), call("계좌이체"), call("그 외")], /하나만 실행되는 갈래인지/, 2], [[call("있음"), call("없음")], /하나만 실행되는/, 2], [[call("회원", "쿠폰마다")], /어느 쪽이 바깥/, 2], [[call("있음"), call(), call("else")], /어느 조건의 나머지/, 0]]) {
+    const e = run_(g(m)).errors; assert.match(e.join("\n"), why); assert.match(e.at(-1), /branch 와 loop 를 모두 지우고 frames 로/);
+    const s = run_(g(m), { saved: true }); assert.deepEqual(s.errors, [], "저장된 정의는 그린다"); assert.match(s.warnings.join("\n"), why);
+    const json = [...e.at(-1).matchAll(/"frames": (\[.*?\}\])(?= \/|\. )/g)].map(x => JSON.parse(x[1])); assert.equal(json.length, ways);
+    for (const frames of json) assert.deepEqual(run_({ ...g(m.map(({ branch, loop, ...x }) => x)), frames }).errors, []);
+    if (ways) assert.notDeepEqual(json[0], json[1]);
+  }
+  const card = [{ type: "alt", operands: [{ guard: "카드", first: 1, last: 1 }, { guard: "그 외", first: 2, last: 2 }] }];
+  assert.match(run_({ ...g([call("카드"), call("else"), call("쿠폰")]), frames: card }).errors.join(), /메시지 3: branch '쿠폰' 은 frames 에 없어/); assert.match(run_({ ...g([call(undefined, "L")]), frames: [] }).errors.join(), /loop 'L' 은 frames 에 없어/);
+  assert.deepEqual(dropped({ ...g([call("카드"), call("not (카드)")]), frames: card }), [], "frames 와 같은 내용이면 괜찮다");
+});
+test("활동: 분기 없이 갈라지면 거부하고, 분기 바로 뒤의 막대도 제 레인에 그린다", () => {
+  const n = (id, kind, o) => ({ id, kind, name: `이름 ${id}`, assumed: true, ...o }), f = (from, to, guard) => ({ from, to, ...(guard ? { guard } : {}) }), act = (nodes, flows, o) => ({ type: "activity", name: "a", nodes, flows, ...o }), errs = g => check({ project_root: fixture("shop-java"), model: "m", diagrams: [g] }).errors.join("\n");
+  const ends = [n("s", "start"), n("a", "action"), n("b", "action"), n("e", "end")];
+  assert.match(errs(act(ends, [f("s", "a"), f("a", "b"), f("a", "e"), f("b", "e")])), /decision 을, 동시에 가면 fork/);
+  assert.equal(errs(act([...ends, n("o", "object")], [f("s", "a"), f("a", "b"), f("a", "o"), f("o", "b"), f("b", "e")])), "", "객체 흐름은 갈래가 아니다");
+  const nodes = [n("s", "start"), n("d", "decision"), n("k", "fork"), ...["a", "b", "c", "x"].map(i => n(i, "action")), n("j", "join"), n("e", "end")], flows = [f("s", "d"), f("d", "k", "예"), f("d", "x", "아니오"), ...["a", "b", "c"].flatMap(i => [f("k", i), f(i, "j")]), f("j", "e"), f("x", "e")];
+  const lanes = [{ id: "p", name: "가" }, { id: "q", name: "나" }, { id: "r", name: "다" }], put = m => nodes.map(v => ({ ...v, lane: m[v.id] || "q" }));
+  for (const g of [act(nodes, flows), act(put({ c: "r" }), flows, { lanes }), act(put({ a: "p", s: "p" }), flows, { lanes, lane_direction: "horizontal" })]) { assert.equal(errs(g), ""); assert.ok(arrange(g).flows.every(k => k.points.flat().every(Number.isFinite))); assert.deepEqual(overlaps(g), []); }
+});

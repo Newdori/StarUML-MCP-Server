@@ -150,10 +150,24 @@ function returnType(h, f, paramsEnd, lang) {
   return /^(void|Unit|None|Task|ValueTask|undefined|never|Void|\?)?$/.test(t) ? "" : t.length > 40 ? t.slice(0, 39) + "…" : t;
 }
 
-function docOf(src, from, to) { // 함수 바로 위 주석의 첫 문장
-  const s = src.slice(from, to), m = s.match(/\/\*[^]*?\*\/|(?:^[ \t]*\/\/[^\n]*\n?)+/gm);
-  if (!m) return "";
-  const text = m[m.length - 1].replace(/<\/?[a-zA-Z][^>]*>/g, " ").split("\n").map(l => l.replace(/^[\s/*!]+|[\s*/]+$/g, "")).filter(l => l && !/^[@\\]/.test(l) && !/^[-=]+$/.test(l));
+// 파일 맨 앞 주석. 첫 함수의 설명이나 저작권 표시는 파일의 설명이 아닙니다.
+function fileDoc(src) {
+  const m = /^\uFEFF?(?:#![^\n]*\n)?\s*(\/\*[^]*?\*\/|(?:[ \t]*\/\/[^\n]*\n)+|("""|\'\'\')([^]*?)\2)([^]{0,80})/.exec(src);
+  if (!m || /copyright|licen[cs]e|SPDX/i.test(m[1])) return "";
+  if (m[3] !== undefined) return clean(m[3].trim().split("\n")[0]).slice(0, 120);
+  return /[@\\]file\b/.test(m[1]) || /^[ \t]*\r?\n[ \t]*\r?\n|^\s*(#|import\b|package\b|using\b|["\']use )/.test(m[4]) ? firstLine(m[1]) : "";
+}
+const COMMENT = /\/\*[^]*?\*\/|(?:^[ \t]*\/\/[^\n]*\n?)+/gm;
+const docOf = (src, from, to) => firstLine((src.slice(from, to).match(COMMENT) || []).pop() || ""); // 함수 바로 위 주석의 첫 문장
+// 함수 설명 바로 앞에 따로 둔 한 줄 주석은 그 아래 함수들의 묶음 제목입니다. 예: /* GPS 수신과 시계 품질 */
+function sectionOf(src, from, to) {
+  const s = src.slice(from, to), m = [...s.matchAll(COMMENT)], k = m.length - 2;
+  if (k < 0 || s.slice(m[k].index + m[k][0].length, m[k + 1].index).trim() || /[@\\](file|brief)\b/.test(m[k][0])) return "";
+  const text = m[k][0].split("\n").map(l => l.replace(/^[\s/*!=#-]+|[\s*/=#-]+$/g, "")).filter(Boolean); return text.length === 1 ? clean(text[0]).slice(0, 80) : "";
+}
+function firstLine(comment) {
+  const brief = /[@\\]brief\s+([^\n]+)/.exec(comment); if (brief) return clean(brief[1].replace(/\*\/\s*$/, "")).slice(0, 120); // Doxygen
+  const text = comment.replace(/<\/?[a-zA-Z][^>]*>/g, " ").split("\n").map(l => l.replace(/^[\s/*!]+|[\s*/]+$/g, "")).filter(l => l && !/^[@\\]/.test(l) && !/^[-=]+$/.test(l));
   return text.length ? clean(text[0]).slice(0, 120) : "";
 }
 
@@ -185,7 +199,7 @@ function parseBrace(src, m, lang, file, mod) {
     const fn = {
       name: f.name, cls: f.cls || (cls ? cls.name : null), mod, file, lang, at: start + f.at, start, open, close, nested: !!nested,
       params: pc > 0 ? src.slice(paren + 1, pc) : "", header: src.slice(start, end), ret: pc > 0 ? returnType(h, f, pc - start, lang) : "",
-      doc: docOf(src, start, start + f.at), decl: open < 0
+      doc: docOf(src, start, start + f.at), section: sectionOf(src, start, start + f.at), decl: open < 0
     };
     functions.push(fn);
     if (cls && !f.cls) cls.methods.push(fn);
@@ -348,7 +362,9 @@ function parseFile(src, file, { cppHeaders = false } = {}) {
   const r = lang === "python" ? parsePython(src, masked, file, mod) : parseBrace(src, masked, lang, file, mod);
   for (const f of r.functions) f.line = lineAt(f.at);
   for (const c of r.classes) c.line = lineAt(c.at);
-  return { file, lang, mod, src, masked, lineAt, ...r };
+  const sections = new Map(); // 묶음 제목은 다음 제목이 나올 때까지 이어집니다.
+  for (const f of [...r.functions].sort((a, b) => a.at - b.at)) if (!f.nested) { if (f.section) sections.set(f.cls, f.section); f.section = sections.get(f.cls) || ""; }
+  return { file, lang, mod, src, masked, lineAt, doc: fileDoc(src), ...r };
 }
 
 module.exports = { parseFile, langOf, stripGenerics, KEYWORDS, clean };

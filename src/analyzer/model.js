@@ -65,7 +65,7 @@ function literals(p, c) {
 function operations(p, c) {
   const seen = new Set(), values = new Set(literals(p, c)); // CREATED("c") 는 메서드가 아니라 값
   return c.methods.filter(f => !values.has(f.name) && !/^(__\w+__|constructor|~.*)$/.test(f.name) && f.name !== c.name && !/^(get|set|is)[A-Z]\w*$/.test(f.name + (f.decl || f.close - f.open > 80 ? "(" : ""))).filter(f => !seen.has(f.name) && seen.add(f.name)).map(f => ({
-    name: f.name, returns: f.ret, params: params(f), line: f.line, file: f.file,
+    name: f.name, returns: f.ret, params: params(f), line: f.line, file: f.file, doc: f.doc, section: f.section,
     visibility: visibility(f.header.replace(/@\w+(\([^)]*\))?/g, ""), f.name, f.lang, c.kind === "interface" ? "public" : c.lang === "cpp" && f.file === c.file ? cppAccess(p, c, f.at) : null)
   }));
 }
@@ -83,7 +83,7 @@ function build(project) {
   for (const p of project.files.values()) {
     for (const c of p.classes) add(`c:${c.name}`, { cls: c, p, name: c.name, kind: c.kind === "interface" ? "interface" : c.kind === "enum" ? "enum" : "class", source: `${c.file}:${c.line}`, file: c.file, attributes: attributes(project, p, c), operations: operations(p, c), literals: literals(p, c) });
     const free = p.functions.filter(f => !f.cls && !f.decl && !f.nested && f.name !== "__main__");
-    if (free.length && !p.classes.some(c => c.name === p.mod)) add(`m:${p.file}`, { p, name: p.mod, kind: "module", source: `${p.file}:${free[0].line}`, file: p.file, free, attributes: [], operations: free.map(f => ({ name: f.name, returns: f.ret, params: params(f), line: f.line, file: f.file, visibility: /\bstatic\b/.test(f.header) && f.lang !== "java" || /^_/.test(f.name) ? "private" : "public" })) });
+    if (free.length && !p.classes.some(c => c.name === p.mod)) add(`m:${p.file}`, { p, name: p.mod, kind: "module", source: `${p.file}:${free[0].line}`, file: p.file, free, attributes: [], doc: p.doc, operations: free.map(f => ({ name: f.name, returns: f.ret, params: params(f), line: f.line, file: f.file, doc: f.doc, section: f.section, visibility: /\bstatic\b/.test(f.header) && f.lang !== "java" || /^_/.test(f.name) ? "private" : "public" })) });
   }
   const names = new Map();
   for (const it of items) { const n = names.get(it.name) || 0; names.set(it.name, n + 1); if (n) it.name = `${it.name} (${n + 1})`; }

@@ -174,6 +174,7 @@ function drawSequence(f, model, g) {
     if (p.kind === "actor") { o.Name = ""; o.Classifier = shared("actor", p.name, function () { return f.CreateActor(model); }); }
     else { o.Name = cleanName(p.name); }
     at["$" + p.id] = i;
+    if (p.role) { o.Documentation = p.role; }
     P[i] = { m: o, x: p.cx, v: box(f.CreateSeqObjectView(dv, o), p.cx - p.w / 2, 40, p.w, g.bottom - 40) };
   }
   for (i = 0; i < g.messages.length; i++) {
@@ -181,9 +182,10 @@ function drawSequence(f, model, g) {
     attempt(g.name + " 메시지 " + (i + 1), function () {
       var m = g.messages[i], a = at["$" + m.from], b = at["$" + m.to], x = P[a].x, y = m.y;
       var s = f.CreateStimulus(iis, P[a].m, P[b].m, KIND[m.type]);
-      s.Name = cleanName(m.text).replace(/\(\s*\)$/, "");
+      s.Name = cleanName(m.caption || m.text).replace(/\(\s*\)$/, "");
       note(s, m);
-      if (m.args) { s.Arguments = m.args; }
+      if (m.caption && m.caption !== m.text) { attempt("근거 기록", function () { s.Documentation = "메서드: " + m.text + "\r\n" + s.Documentation; }); }
+      if (m.args && !m.caption) { s.Arguments = m.args; }
       if (!framed && m.when) { s.Branch = m.when; }
       if (!framed && m.each) { s.Iteration = m.each; }
       if (m.type === "async") { attempt("비동기 표시", function () { s.Action.IsAsynchronous = true; }); }

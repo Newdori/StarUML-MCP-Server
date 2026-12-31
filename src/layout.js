@@ -60,7 +60,7 @@ function placeLabels(wants, lines, boxes) {
 
 // ── 층 배치(활동, 클래스) ───────────────────────────────────────────────
 // lanes: 스윔레인마다 최소 폭. 노드의 lane 은 그 안에서의 번호이고, 레인은 왼쪽부터 놓습니다.
-function layered(nodes, edges, { gapX, gapY, merge, lanes }) {
+function layered(nodes, edges, { gapX, gapY, merge, lanes, lanePad = 18 }) {
   const N = new Map(nodes.map(n => [n.id, { extra: 0, ...n, out: [], in: [], rank: 0 }]));
   const E = edges.map((e, i) => ({ i, a: N.get(e.from), b: N.get(e.to), back: false })).filter(e => e.a && e.b && e.a !== e.b);
   E.forEach(e => { e.a.out.push(e); e.b.in.push(e); });
@@ -112,7 +112,7 @@ function layered(nodes, edges, { gapX, gapY, merge, lanes }) {
   }
   best.forEach((r, i) => { rows[i] = r; }); index();
 
-  let edge = 20; const LANE_PAD = 18;
+  let edge = 20; const LANE_PAD = lanePad;
   const bounds = (lanes || []).map((min, l) => { const w = Math.max(min, ...rows.map(r => { const p = r.filter(n => n.lane === l); return p.reduce((s, n) => s + n.w + n.extra, 0) + gapX * Math.max(0, p.length - 1) + 2 * LANE_PAD; })); return [edge, edge += R(w)]; });
   const setX = (r, want) => {
     if (!lanes) { place(rows[r], rows[r].map(want), gapX, ext).forEach((x, i) => { rows[r][i].x = x; }); return; }
@@ -132,7 +132,13 @@ function layered(nodes, edges, { gapX, gapY, merge, lanes }) {
   for (let r = lanes ? rows.length : 1; r < rows.length; r++) setX(r, n => pull(n, (near.get(n) || []).filter(x => x.rank === r - 1)));
   const all = rows.flat(), minX = all.length ? Math.min(...all.map(n => n.x - n.w / 2)) : 0;
   all.forEach(n => { n.x = R(lanes ? n.x : n.x + 40 - minX); });
-  for (const n of linked) if (n.bar) { // 막대는 이어지는 흐름을 모두 덮을 만큼 늘립니다. 레인을 넘어가도 됩니다.
+  const was = new Map(all.map(n => [n, n.x])); // 막대를 옮기기 전의 자리
+  for (const n of linked) if (n.bar) { // 막대는 이어지는 흐름을 모두 덮을 만큼 늘립니다. 레인을 넘어가도 되지만 상관없는 레인까지 뻗지는 않습니다.
+    if (lanes) {
+      const xs = [n.x, ...(near.get(n) || []).map(m => was.get(m))]; let lo = Math.min(...xs, n.x - 24) - 16, hi = Math.max(...xs, n.x + 24) + 16;
+      for (const m of rows[n.rank]) if (m !== n) { if (m.x < n.x) lo = Math.max(lo, m.x + m.w / 2 + 16); else hi = Math.min(hi, m.x - m.w / 2 - 16); }
+      n.w = 2 * R((hi - lo) / 2); n.x = R((lo + hi) / 2); continue;
+    }
     let half = Math.max(24, ...(near.get(n) || []).map(m => Math.abs(m.x - n.x))) + 16; for (const m of rows[n.rank]) if (m !== n) half = Math.min(half, Math.abs(m.x - n.x) - m.w / 2 - 16);
     n.w = 2 * R(Math.max(24, half));
   }
@@ -144,11 +150,12 @@ function layered(nodes, edges, { gapX, gapY, merge, lanes }) {
     const outs = n.out.filter(e => !e.back), ins = n.in.filter(e => !e.back), leftBusy = n.in.some(e => e.back);
     if (n.diamond) for (const dir of [-1, 1]) {
       // 갈래가 여럿이면 가장 바깥 것만 옆 꼭짓점에서, 나머지는 아래에서 나갑니다.
-      const c = outs.filter(e => Math.sign(nextOf(e).x - n.x) === dir).sort((a, b) => Math.abs(nextOf(b).x - n.x) - Math.abs(nextOf(a).x - n.x));
-      if (c.length && !(dir < 0 && leftBusy) && Math.abs(nextOf(c[0]).x - n.x) > n.w / 2 + 8 && free(rows[n.rank], n.x, nextOf(c[0]).x, n)) c[0].side = true;
+      const aim = e => { const m = nextOf(e), r = m.w / 2 - 6; return m.bar ? Math.max(m.x - r, Math.min(m.x + r, n.x)) : m.x; }; // 막대는 가까운 곳으로 곧장 내려갑니다.
+      const c = outs.filter(e => Math.sign(aim(e) - n.x) === dir).sort((a, b) => Math.abs(aim(b) - n.x) - Math.abs(aim(a) - n.x));
+      if (c.length && !(dir < 0 && leftBusy) && Math.abs(aim(c[0]) - n.x) > n.w / 2 + 8 && free(rows[n.rank], n.x, aim(c[0]), n)) c[0].side = true;
     }
     const spread = (list, key, other) => {
-      list = list.filter(e => !e.side); list.sort((a, b) => other(a).x - other(b).x);
+      list = list.filter(e => key === "pb" || !e.side); list.sort((a, b) => other(a).x - other(b).x);
       if (n.bar) { list.forEach(e => { e[key] = R(Math.max(n.x - n.w / 2 + 6, Math.min(n.x + n.w / 2 - 6, other(e).x))); }); return; }
       const span = Math.min(n.w * 0.7, (list.length - 1) * (n.diamond ? 8 : 26));
       list.forEach((e, i) => { e[key] = R(list.length === 1 ? n.x : n.x - span / 2 + (span * i) / (list.length - 1)); });
@@ -214,7 +221,7 @@ function simplify(pts) {
 
 const guardText = g => `[ ${g} ]`;
 // 라벨 자리가 없으면 간격을 넓혀 다시 배치합니다.
-function tryGaps(make) { let best = null; for (const k of [1, 1.35, 1.8]) { const r = make(k); if (!best || r.worst < best.worst) best = r; if (!r.worst) break; } return best.g; }
+function tryGaps(make) { let best = null; for (const k of [1, 1.35, 1.8, 2.4, 3.2]) { const r = make(k); if (!best || r.worst < best.worst) best = r; if (!r.worst) break; } return best.g; }
 
 // 레인을 적지 않은 노드는 앞 노드와, 앞이 없으면 뒤 노드와 같은 레인에 둡니다.
 function lanesOf(g) {
@@ -236,7 +243,7 @@ function activity(g) {
   };
   const turn = p => (across ? [p[1], p[0]] : p);
   return tryGaps(k => {
-    const L = layered(g.nodes.map(n => ({ id: n.id, lane: laneOf(n.id), ...size(n) })), g.flows, { gapX: (across ? 48 : 34) * k, gapY: 44 * k, merge: true, ...(lanes ? { lanes: lanes.map(l => Math.max(across ? 70 : 140, textWidth(l.name) + 30)) } : {}) });
+    const L = layered(g.nodes.map(n => ({ id: n.id, lane: laneOf(n.id), ...size(n) })), g.flows, { gapX: (across ? 48 : 34) * k, gapY: 44 * k, merge: true, ...(lanes ? { lanePad: R(18 * k), lanes: lanes.map(l => Math.max(across ? 70 : 140, textWidth(l.name) + 30)) } : {}) });
     const nodes = g.nodes.map(n => {
       const c = L.box.get(n.id), b = across ? { x: c.y, y: c.x, w: c.h, h: c.w } : c;
       if (n.kind !== "decision") return { ...n, ...b };
@@ -362,7 +369,7 @@ function usecase(g) {
 
 const STEREO = { create: "<<create>>", destroy: "<<destroy>>" };
 function sequence(g) {
-  const label = (m, i) => `${i + 1} : ${m.text}${m.type === "request" || m.type === "return" ? "" : `(${m.args || ""})`}`;
+  const label = (m, i) => `${i + 1} : ${(m.caption || m.text).replace(/\(\s*\)$/, "")}${m.type === "request" || m.type === "return" ? "" : `(${(!m.caption && m.args) || ""})`}`; // StarUML 은 호출에 언제나 괄호를 붙입니다.
   const P = g.participants.map(p => ({ w: Math.max(90, textWidth(p.name) + 30), x: 0 })), at = new Map(g.participants.map((p, i) => [p.id, i]));
   P.forEach((p, i) => { p.x = i ? P[i - 1].x + Math.max(130, (P[i - 1].w + p.w) / 2 + 30) : 40 + p.w / 2; });
   // 라벨은 이웃한 두 생명선 사이에만 둡니다. 여러 생명선을 건너는 메시지도 글자가 점선에 걸리지 않습니다.

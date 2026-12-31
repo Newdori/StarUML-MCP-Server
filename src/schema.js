@@ -24,17 +24,17 @@ const ROOT = str("분석할 프로젝트 폴더의 Windows 절대경로. 예: C:
 const DIAGRAM = obj({
   type: str("다이어그램 종류", { enum: TYPES }),
   name: str("다이어그램 이름"),
-  participants: list(obj({ id: str("짧은 고유 id"), name: str("실제 클래스명 또는 액터명"), kind: str("종류", { enum: ["actor", "object"] }) }, ["id", "name"]), "sequence 전용. 왼쪽부터 호출 순서대로"),
+  participants: list(obj({ id: str("짧은 고유 id"), name: str("실제 클래스명이나 액터명. 사용자의 스펙이 있으면 스펙의 이름"), kind: str("종류", { enum: ["actor", "object"] }), role: str("선택. 맡은 책임과 묶은 함수들. StarUML 의 설명란에 들어감") }, ["id", "name"]), "sequence 전용. 왼쪽부터 호출 순서대로"),
   messages: list(obj({
     from: str("보내는 id"), to: str("받는 id"),
     type: str("request=액터나 HTTP 요청, call=동기 호출, async=비동기 호출, return=응답", { enum: MSG }),
     text: str("call은 괄호 없는 실제 메서드명, request는 'POST /orders', return은 반환 타입"),
-    args: str("인자 이름"), branch: str("frames 를 쓰지 않을 때의 실행 조건. 예: 재고 있음"), loop: str("frames 를 쓰지 않을 때의 반복 조건"), source: SOURCE, assumed: ASSUMED
-  }, ["from", "to", "type", "text"]), "sequence 전용. 실행 순서대로"),
+    args: str("인자 이름"), caption: str("선택. 그림에 보일 문구. 사용자의 스펙에 적힌 표현을 그대로 쓸 때만. text 에는 근거가 되는 실제 메서드명을 적고, 코드에 없으면 text 를 비우고 assumed:true"), source: SOURCE, assumed: ASSUMED
+  }, ["from", "to", "type"]), "sequence 전용. 실행 순서대로"),
   frames: list(obj({
     type: str("alt=여러 갈래, opt=조건 하나, loop=반복, par=동시에, break=중단, critical=끼어들 수 없음, 그 밖은 UML 의미 그대로", { enum: FRAME }),
     operands: list(obj({ guard: str("조건. 예: 선결제 주문, 주문 항목마다, 그 외"), first: { type: "integer", description: "첫 메시지 번호(1부터)" }, last: { type: "integer", description: "마지막 메시지 번호" } }, ["guard", "first", "last"]), "alt, par, strict, seq 는 이어지는 칸 둘 이상, 나머지는 하나")
-  }, ["type", "operands"]), "sequence 전용. 조건·반복 상자. 안쪽 상자는 바깥 상자의 한 갈래 안에 들어가야 함. 생략하면 메시지의 branch, loop 로 만듦"),
+  }, ["type", "operands"]), "sequence 전용. 조건과 반복은 모두 여기에 적음. 하나만 실행되는 갈래는 alt 하나의 operands 로, else 는 '그 외' 로 마지막에. 서로 무관한 if 는 각각 opt. 겹친 조건은 상자를 겹치고 바깥 상자를 먼저 적음"),
   frame: str("sequence 전용. 선택. 전체를 감싸는 sd 프레임의 이름"),
   boundary: str("usecase 전용. 선택. 유스케이스를 감싸는 시스템 경계의 이름"),
   actors: list(obj({ id: str("짧은 고유 id"), name: str("시스템 밖의 역할 또는 외부 시스템"), side: str("외부 시스템은 right", { enum: ["left", "right"] }), source: SOURCE, assumed: ASSUMED }, ["id", "name"]), "usecase 전용"),
