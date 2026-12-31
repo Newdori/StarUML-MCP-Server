@@ -5,26 +5,26 @@
 const fs = require("fs"), path = require("path"), readline = require("readline");
 const staruml = require("./staruml"), { isFullPath, HINT } = require("./paths");
 const { open } = require("./analyzer/project"), flow = require("./analyzer/flow"), classModel = require("./analyzer/model");
-const { SPEC, ROOT, TYPES, str, bool, obj, list } = require("./schema");
+const { SPEC, ROOT, DRAFTS, str, bool, obj, list } = require("./schema");
 const { build, pather } = require("./frames"), { settle } = require("./tidy");
 const { check } = require("./validate"), { DEEP, draft, report, refine, summary, describe } = require("./draft");
 const VERSION = require("../package.json").version, PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const TOOLS = {
-  project_scan: { description: "1단계. 프로젝트의 진입점(HTTP, 화면 이벤트, 스케줄, 메시지, main 등)을 찾아 번호와 위치를 보여줍니다. 유스케이스·시퀀스·활동 다이어그램을 그릴 때 먼저 호출해 사용자의 요청에 맞는 기능을 고르세요.", inputSchema: obj({ project_root: ROOT, filter: str("이름이나 경로에 이 글자가 든 것만") }, ["project_root"]) },
+  project_scan: { description: "1단계. 프로젝트의 진입점(HTTP, 화면 이벤트, 스케줄, 메시지, main 등)을 찾아 번호와 위치를 보여줍니다. 유스케이스·시퀀스·협력·활동 다이어그램을 그릴 때 먼저 호출해 사용자의 요청에 맞는 기능을 고르세요.", inputSchema: obj({ project_root: ROOT, filter: str("이름이나 경로에 이 글자가 든 것만") }, ["project_root"]) },
   project_trace: { description: "진입점 하나를 따라가 호출 순서, 분기 흐름, 관련 코드를 줄 번호와 함께 보여줍니다. 초안의 이름을 다듬거나 직접 설계할 때 근거로 쓰세요.", inputSchema: obj({ project_root: ROOT, entry: str("project_scan 의 번호(E1)나 이름. 목록에 없는 함수의 이름도 됨"), code: bool("관련 함수 원문도 포함(기본 false)"), full: bool("호출을 끝까지 따라감(기본 false). '생략했습니다' 가 나왔을 때나 빠짐없이 그려야 할 때") }, ["project_root", "entry"]) },
   project_classes: { description: "클래스와 모듈의 속성, 메서드, 관계를 줄 번호와 함께 보여줍니다. 주석이 있으면 파일의 책임, 함수의 설명, 함수 묶음의 제목([…])도 나옵니다. 클래스 다이어그램에 넣을 클래스를 고르거나 함수를 기능별로 묶을 때 쓰세요.", inputSchema: obj({ project_root: ROOT, filter: str("이름이나 경로에 이 글자가 든 것만") }, ["project_root"]) },
   diagram_draft: {
-    description: "2단계. 소스를 분석해 다이어그램 초안을 만들고 초안 번호(D1)와 항목 번호를 돌려줍니다. 유스케이스(usecase), 시퀀스(sequence), 활동(activity), 클래스(class, 개략/상세)를 지원합니다. 이어서 staruml_draw 를 부르세요.",
+    description: "2단계. 소스를 분석해 다이어그램 초안을 만들고 초안 번호(D1)와 항목 번호를 돌려줍니다. 유스케이스(usecase), 시퀀스(sequence), 협력(collaboration), 활동(activity), 클래스(class, 개략/상세)를 지원합니다. 컴포넌트, 배치, 상태는 소스만으로 정할 수 없어 staruml_draw_custom 으로 그립니다. 이어서 staruml_draw 를 부르세요.",
     inputSchema: obj({
-      project_root: ROOT, types: list({ type: "string", enum: TYPES }, "그릴 종류"),
+      project_root: ROOT, types: list({ type: "string", enum: DRAFTS }, "그릴 종류"),
       entries: list({ type: "string" }, "대상 진입점. project_scan 의 번호(E1)나 'POST /orders' 같은 이름. 목록에 없는 함수의 이름도 됨. 생략하면 프로젝트 전체"),
       classes: list({ type: "string" }, "class 전용. 그릴 클래스 이름(최대 20개). 생략하면 관계가 많은 것부터 고름"),
       blocks: list(obj({ name: str("블록 이름. 사용자가 정해 준 이름이 있으면 그대로"), items: list({ type: "string" }, "이 블록에 넣을 함수, 클래스, 파일, 폴더 이름. 예: [\"createOrder\", \"StockService\", \"com/shop/pay\"]. 함수 이름이 파일보다, 파일이 폴더보다 먼저 적용됨"), role: str("선택. 맡은 책임") }, ["name", "items"]), "sequence 전용. 선택. 참여자로 쓸 기능 블록(왼쪽부터). 주면 블록 안의 호출은 빼고 블록 사이의 호출을 끝까지 따라가 한 장에 담음. entries 가 여럿이어도 한 장에 차례로 담음"),
-      skip: list({ type: "string" }, "sequence 전용. 선택. 그리지 않을 함수, 클래스, 파일, 폴더 이름. 로그, 시각 읽기, 메모리 지우기처럼 흐름과 상관없는 부수적인 호출에 씀. 그 안에서 부르는 호출도 함께 빠짐"),
+      skip: list({ type: "string" }, "sequence 와 collaboration 전용. 선택. 그리지 않을 함수, 클래스, 파일, 폴더 이름. 로그, 시각 읽기, 메모리 지우기처럼 흐름과 상관없는 부수적인 호출에 씀. 그 안에서 부르는 호출도 함께 빠짐"),
       all_checks: bool("sequence 전용. 오류 검사만 하는 조건도 모두 상자로 그림(기본 false)"),
       detail: str("class 전용. overview=개략(이름과 관계만), full=상세(기본), both=둘 다", { enum: ["overview", "full", "both"] }),
-      model: str("StarUML 에 만들 모델 이름"), max_diagrams: { type: "integer", description: "시퀀스·활동을 종류별로 최대 몇 장 만들지(기본 3, 최대 10)" }
+      model: str("StarUML 에 만들 모델 이름"), max_diagrams: { type: "integer", description: "시퀀스·협력·활동을 종류별로 최대 몇 장 만들지(기본 3, 최대 10)" }
     }, ["project_root", "types"])
   },
   staruml_draw: {
@@ -39,7 +39,7 @@ const TOOLS = {
       save_as: SPEC.properties.save_as, output_dir: SPEC.properties.output_dir, new_project: SPEC.properties.new_project
     })
   },
-  staruml_draw_custom: { description: "고급. 초안으로 표현할 수 없을 때만 씁니다. 다이어그램 정의 전체를 직접 설계해 그립니다. include·extend, 비동기 메시지, par 상자, 동시 실행(fork·join), 객체 흐름, 신호, 포트, 파트, 연관 클래스, 패키지 등을 넣을 수 있습니다. 소스와 대조해 오류가 있으면 그리지 않습니다. 시퀀스의 조건과 반복은 모두 frames 에 적습니다: 하나만 실행되는 갈래는 alt 하나로, 서로 무관한 if 는 각각 opt 로. 대부분은 diagram_draft 와 staruml_draw 로 충분합니다.", inputSchema: SPEC },
+  staruml_draw_custom: { description: "고급. 초안으로 표현할 수 없을 때만 씁니다. 다이어그램 정의 전체를 직접 설계해 그립니다. 컴포넌트(component), 배치(deployment), 상태(state) 다이어그램은 이 도구로 그립니다. include·extend, 비동기 메시지, par 상자, 동시 실행(fork·join), 객체 흐름, 신호, 포트, 파트, 연관 클래스, 패키지 등을 넣을 수 있습니다. 소스와 대조해 오류가 있으면 그리지 않습니다. 시퀀스의 조건과 반복은 모두 frames 에 적습니다: 하나만 실행되는 갈래는 alt 하나로, 서로 무관한 if 는 각각 opt 로. 대부분은 diagram_draft 와 staruml_draw 로 충분합니다.", inputSchema: SPEC },
   staruml_export: { description: "StarUML 에 열려 있는 다이어그램을 PNG 로 저장합니다.", inputSchema: obj({ output_dir: str("저장할 폴더의 Windows 절대경로"), name: str("이 이름의 다이어그램만") }, ["output_dir"]) },
   staruml_status: { description: "StarUML 이 실행 중인지, 어떤 프로젝트가 열려 있는지 확인합니다.", inputSchema: obj({}) }
 };
@@ -47,6 +47,7 @@ const INSTRUCTIONS = `소스 코드를 근거로 이 PC 의 StarUML 5.0.2 에 UM
 1. project_scan 으로 진입점을 보고 사용자의 요청에 맞는 것을 고릅니다. (클래스 다이어그램은 project_classes)
 2. diagram_draft 로 초안을 만듭니다. 초안 번호와 항목 번호가 나옵니다.
 3. staruml_draw 에 초안 번호를 넣어 그립니다. labels 로 이름을 읽기 쉽게 바꿀 수 있습니다. 뜻이 분명하지 않으면 먼저 project_trace 를 code:true 로 불러 코드를 읽습니다.
+- 컴포넌트, 배치, 상태 다이어그램은 초안이 없습니다. 코드를 읽고 직접 설계해 staruml_draw_custom 으로 그립니다. 코드에서 확인할 수 없는 것은 assumed:true 로 적고 사용자에게 알립니다.
 - staruml_draw_custom 으로 시퀀스를 직접 적을 때 조건과 반복은 메시지가 아니라 frames 에 적습니다. 하나만 실행되는 갈래는 alt 하나로 묶고, project_trace 의 ┌ ├ 묶음을 그대로 옮깁니다.
 - .uml 파일을 Write 나 스크립트로 직접 만들거나 고치지 마세요. 그림과 모델의 연결이 빠져 도형에 M 표시가 붙고, 바탕이 하얗게 되고, 편집할 때 StarUML 오류가 납니다. 파일이 필요하면 staruml_draw 의 save_as 를 쓰세요.
 - 도구가 실패하면 오류 내용을 사용자에게 그대로 알리세요. 다른 방법으로 파일을 만들어 대신하지 마세요.

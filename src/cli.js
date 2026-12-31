@@ -11,7 +11,7 @@ const HELP = `사용법:
   node src/cli.js draw <정의.json>               저장해 둔 정의 다시 그리기
 
 draft 옵션:
-  --types usecase,sequence,activity,class   --detail overview|full|both
+  --types usecase,sequence,collaboration,activity,class   --detail overview|full|both
   --entries "E1,POST /orders"   --classes "Order,OrderService"   --max 3
   --model 이름   --out 폴더   --save 파일.uml   --new-project
   --no-draw   그리지 않고 정의(JSON)만 출력`;

@@ -4,7 +4,7 @@
 const { open } = require("./analyzer/project");
 const { build, pather, renumber } = require("./frames");
 const flow = require("./analyzer/flow"), classModel = require("./analyzer/model");
-const { TYPES, TYPE_LABEL, LIMIT, MOST } = require("./schema"), { pages, PAGE } = require("./pages"), { settle } = require("./tidy");
+const { arrange } = require("./layout"), { TYPES, DRAFTS, TYPE_LABEL, LIMIT, MOST } = require("./schema"), { pages, tooBig, PAGE } = require("./pages"), { settle } = require("./tidy");
 const { check } = require("./validate");
 const path = require("path");
 
@@ -136,6 +136,15 @@ class Drafter {
     return home;
   }
 
+  // ── 협력 ── 근거가 시퀀스와 같습니다. 번호와 링크만 보는 그림이라 응답과 조건·반복 상자는 뺍니다.
+  // both: 같은 흐름을 시퀀스로도 그림. 뺀 호출을 두 번 세지 않습니다.
+  collaboration(e, both) {
+    const d = new Drafter(this.project, { skip: this.skip, checks: true }), g = d.sequence(e); this.excluded.push(...d.excluded); this.notes.push(...(both ? d.notes : d.notes.map(n => n.replace(/^시퀀스 '/, "협력 '")))); if (!g) return null;
+    if (!both) { for (const [k, n] of d.skipped) this.skipped.set(k, (this.skipped.get(k) || 0) + n); for (const [k, x] of d.often) this.often.set(k, { ...x, n: x.n + (this.often.get(k) || { n: 0 }).n }); }
+    const { frames, ...rest } = g; this.notes.push(`협력 '${e.label}': ${frames.length ? `응답과 조건·반복 ${frames.length}개는` : "응답은"} 넣지 않았습니다. 필요하면 시퀀스로 그리세요.`);
+    return { ...rest, type: "collaboration", messages: g.messages.filter(m => m.type !== "return") };
+  }
+
   // ── 활동 ──
   activity(e) {
     const g = flow.toGraph(flow.outline(this.project, e.fn).tree);
@@ -186,26 +195,27 @@ function chosenEntries(project, want) {
 }
 
 function draft(a) {
-  const project = open(a.project_root), types = [...new Set(list(a.types))].filter(t => TYPES.includes(t)), want = list(a.entries), detail = ["overview", "full", "both"].includes(a.detail) ? a.detail : "full";
-  if (!types.length) throw new Error(`types 에 그릴 종류를 넣으세요: ${TYPES.join(", ")}`);
+  const project = open(a.project_root), asked = [...new Set(list(a.types))], types = asked.filter(t => DRAFTS.includes(t)), other = asked.filter(t => TYPES.includes(t) && !DRAFTS.includes(t)), want = list(a.entries), detail = ["overview", "full", "both"].includes(a.detail) ? a.detail : "full";
+  if (!types.length) throw new Error(other.length ? `${other.map(t => TYPE_LABEL[t]).join(", ")} 다이어그램은 소스만으로 초안을 만들 수 없습니다. 코드와 사용자의 설명을 보고 직접 설계해 staruml_draw_custom 으로 그리세요.` : `types 에 그릴 종류를 넣으세요: ${DRAFTS.join(", ")}`);
   if (!project.files.size) throw new Error("분석할 소스 파일이 없습니다. 지원 언어: Java, Kotlin, C#, Python, JavaScript, TypeScript, C, C++");
   if (!project.entries.length && types.some(t => t !== "class")) throw new Error("진입점을 찾지 못했습니다. class 다이어그램은 그릴 수 있습니다.");
 
-  const skip = list(a.skip).length ? blocksOf([{ name: "skip", items: a.skip }])[0] : null, d = new Drafter(project, { skip, checks: a.all_checks === true || a.all_checks === "true" }), picked = want.length ? chosenEntries(project, want) : project.entries, blocks = blocksOf(a.blocks), max = blocks.length ? 10 : Math.min(10, Math.max(1, Number(a.max_diagrams) || 3)), diagrams = [];
+  const skip = list(a.skip).length ? blocksOf([{ name: "skip", items: a.skip }])[0] : null, d = new Drafter(project, { skip, checks: a.all_checks === true || a.all_checks === "true" }), picked = want.length ? chosenEntries(project, want) : project.entries, blocks = blocksOf(a.blocks), max = blocks.length ? 10 : Math.min(10, Math.max(1, Number(a.max_diagrams) || 3)), diagrams = [], perEntry = t => ["sequence", "collaboration", "activity"].includes(t);
   if (blocks.length && !want.length) throw new Error("blocks 를 쓸 때는 entries 로 그릴 흐름을 고르세요. 여러 개를 넣으면 한 장에 차례로 담습니다.");
+  if (other.length) d.excluded.push(`${other.map(t => TYPE_LABEL[t]).join(", ")} (소스만으로 초안을 만들 수 없음. 직접 설계해 staruml_draw_custom 으로 그리세요)`);
   let flows = picked;
-  if (types.some(t => t === "sequence" || t === "activity") && flows.length > max) {
+  if (types.some(perEntry) && flows.length > max) {
     if (!want.length) { // 고르지 않았으면 호출이 풍부한 기능부터
       const rich = new Map(flows.map(e => { const t = project.trace(e); return [e, new Set(t.steps.map(s => s.to)).size * 3 + t.steps.length]; }));
       flows = flows.filter(e => e.kind !== "main").sort((x, y) => rich.get(y) - rich.get(x));
     }
-    d.excluded.push(...flows.slice(max).map(e => `${e.label} (시퀀스·활동은 ${max}개까지. entries 로 고르거나 max_diagrams 를 늘리세요)`)); flows = flows.slice(0, max);
+    d.excluded.push(...flows.slice(max).map(e => `${e.label} (시퀀스·협력·활동은 ${max}개까지. entries 로 고르거나 max_diagrams 를 늘리세요)`)); flows = flows.slice(0, max);
   }
   for (const t of types) {
     if (t === "usecase") diagrams.push(...d.usecase(picked));
     else if (t === "class") diagrams.push(...d.classes(list(a.classes), want.length ? picked : null, detail));
     else if (t === "sequence" && blocks.length) { const g = d.onePage(flows, blocks); if (g) diagrams.push(g); }
-    else for (const e of flows) { const g = d[t](e); if (g) diagrams.push(g); }
+    else for (const e of flows) { const g = d[t](e, t === "collaboration" && types.includes("sequence")); if (g) diagrams.push(g); }
   }
   if (!diagrams.length) throw new Error(`그릴 수 있는 다이어그램이 없습니다.\n- ${d.excluded.join("\n- ")}`);
   if (d.gone) d.notes.push(`오류 검사만 하는 상자 ${d.gone}개를 그리지 않았습니다(성공했을 때 이어지는 흐름). 모두 그리려면 all_checks:true`);
@@ -222,12 +232,12 @@ function draft(a) {
 
   const spec = { project_root: a.project_root, model: text(a.model) || `${path.basename(project.root)} 분석`, diagrams }, result = check(spec);
   if (result.errors.length) throw new Error(`초안이 소스와 맞지 않습니다.\n- ${result.errors.slice(0, 10).join("\n- ")}`);
-  for (const g of diagrams) { const n = pages(g).length; if (n > 1) d.notes.push(`'${g.name}' 은 StarUML 화면(${PAGE}x${PAGE})에 다 들어가지 않아 그릴 때 ${n}장으로 나눕니다.`); }
-  return { spec, notes: [...new Set(d.notes)], excluded: d.excluded };
+  for (const g of diagrams) { const n = pages(g).length; if (n > 1) d.notes.push(`'${g.name}' 은 StarUML 화면(${PAGE}x${PAGE})에 다 들어가지 않아 그릴 때 ${n}장으로 나눕니다.`); else if (g.type !== "sequence") { const big = tooBig(arrange(g)); if (big) d.notes.push(big); } }
+  return { spec, notes: [...new Set(d.notes)], excluded: [...new Set(d.excluded)] };
 }
 
 const COUNT = {
-  usecase: g => `액터 ${g.actors.length}, 유스케이스 ${g.usecases.length}`, sequence: g => `참여자 ${g.participants.length}, 메시지 ${g.messages.length}`,
+  usecase: g => `액터 ${g.actors.length}, 유스케이스 ${g.usecases.length}`, sequence: g => `참여자 ${g.participants.length}, 메시지 ${g.messages.length}`, collaboration: g => `참여자 ${g.participants.length}, 메시지 ${g.messages.length}`,
   activity: g => `노드 ${g.nodes.length}, 흐름 ${g.flows.length}`, class: g => `클래스 ${g.classes.length}, 관계 ${g.relations.length}`
 };
 const summary = r => [
@@ -243,7 +253,7 @@ function handles(spec) {
     const n = i + 1; put(`${n}.title`, "제목", () => g.name, v => { g.name = v; });
     if (g.type === "usecase") { if (g.boundary) put(`${n}.boundary`, "시스템 경계", () => g.boundary, v => { g.boundary = v; }); g.actors.forEach(x => name(n, x, "액터")); g.usecases.forEach(x => name(n, x, "유스케이스")); }
     if (g.type === "activity") g.nodes.forEach(x => { if (x.kind === "action" || x.kind === "decision") name(n, x, x.kind === "action" ? "작업" : "분기"); });
-    if (g.type === "sequence") {
+    if (g.messages) {
       g.participants.filter(p => p.kind === "actor").forEach(x => name(n, x, "액터"));
       let f = 0; for (const x of g.frames || []) for (const o of x.operands) { put(`${n}.f${++f}`, x.type === "loop" ? "반복" : "조건", () => o.guard, v => { o.guard = v; }); Object.assign(out.get(`${n}.f${f}`), { frame: x, operand: o }); }
     }
@@ -260,9 +270,9 @@ function refine(source, labels, remove, { notes, lanes } = {}) {
   const before = spec.diagrams.map(g => g.messages && [...g.messages]), drop = new Set(list(remove).map(x => String(x).trim().toLowerCase()));
   spec.diagrams.forEach((g, i) => {
     const gone = it => { const k = `${i + 1}.${it.id}`.toLowerCase(); return drop.has(k) && drop.delete(k); };
-    if (g.type === "sequence") {
+    if (g.messages) {
       const boxes = new Set([...drop].filter(k => k.startsWith(`${i + 1}.f`) && h.has(k) && drop.delete(k)).map(k => h.get(k).frame)); // 상자만 빼고 메시지는 남김
-      const keep = g.messages.map((m, k) => !drop.delete(`${i + 1}.m${k + 1}`)); g.messages = g.messages.filter((m, k) => keep[k]); g.frames = renumber((g.frames || []).filter(x => !boxes.has(x)), keep);
+      const keep = g.messages.map((m, k) => !drop.delete(`${i + 1}.m${k + 1}`)); g.messages = g.messages.filter((m, k) => keep[k]); if (g.frames) g.frames = renumber(g.frames.filter(x => !boxes.has(x)), keep);
       const used = new Set(g.messages.flatMap(m => [m.from, m.to])); g.participants = g.participants.filter(p => used.has(p.id));
     } else if (g.type === "usecase") {
       if (drop.delete(`${i + 1}.boundary`)) delete g.boundary;
@@ -273,7 +283,7 @@ function refine(source, labels, remove, { notes, lanes } = {}) {
   // 번호 "2.A1" 을 다이어그램과 항목으로 나눕니다. 메시지는 뺀 것이 있으면 번호를 다시 셉니다.
   const locate = v => {
     const k = /^\s*(\d+)(?:\.(\S+))?\s*$/.exec(String(v ?? "")), g = k && spec.diagrams[k[1] - 1]; if (!g) return null; if (!k[2]) return { g };
-    const id = k[2].toLowerCase(), m = /^m(\d+)$/.exec(id); if (m && g.type === "sequence") { const at = g.messages.indexOf(before[k[1] - 1][m[1] - 1]); return at < 0 ? null : { g, id: `m${at + 1}` }; }
+    const id = k[2].toLowerCase(), m = /^m(\d+)$/.exec(id); if (m && g.messages) { const at = g.messages.indexOf(before[k[1] - 1][m[1] - 1]); return at < 0 ? null : { g, id: `m${at + 1}` }; }
     const it = [g.nodes, g.classes, g.usecases, g.actors, g.participants].flatMap(l => l || []).find(x => x.id.toLowerCase() === id); return it ? { g, id: it.id, it } : null;
   };
   const items = v => { if (typeof v === "string") { try { v = JSON.parse(v); } catch { return []; } } return Array.isArray(v) ? v.filter(x => x && typeof x === "object") : []; };
@@ -289,7 +299,7 @@ function refine(source, labels, remove, { notes, lanes } = {}) {
 }
 
 const HOW = {
-  usecase: "유스케이스는 '주문을 취소한다' 같은 사용자 목표로, 액터는 역할 이름으로", sequence: "조건과 반복(f 번호)은 '선결제 주문'처럼 뜻이 통하는 말로. 그림에서 alt·opt·loop 상자가 됨(함수 이름은 바꿀 수 없음)",
+  usecase: "유스케이스는 '주문을 취소한다' 같은 사용자 목표로, 액터는 역할 이름으로", sequence: "조건과 반복(f 번호)은 '선결제 주문'처럼 뜻이 통하는 말로. 그림에서 alt·opt·loop 상자가 됨(함수 이름은 바꿀 수 없음)", collaboration: "협력은 액터만 역할 이름으로(함수 이름은 바꿀 수 없음)",
   activity: "작업은 '재고를 차감한다', 분기는 '선결제 주문인가?', 예외는 '예외: 주문 항목 없음'처럼", class: "클래스는 코드의 이름을 그대로 쓰므로 바꿀 것이 없음"
 };
 // 초안을 AI 에게 돌려줄 때의 문구. 정의(JSON) 대신 번호와 이름만 보여 줍니다.
@@ -297,7 +307,7 @@ function report(r, id) {
   const h = handles(r.spec), out = [`초안 ${id} 을 만들었습니다. 아직 그리지 않았습니다.`, summary(r), ""];
   r.spec.diagrams.forEach((g, i) => {
     const n = i + 1, who = new Map((g.participants || []).map(p => [p.id, p.name])); out.push(`[${n}] ${g.name}`);
-    if (g.type === "sequence") {
+    if (g.messages) {
       for (const t of h.values()) if (t.kind === "액터" && t.id.startsWith(`${n}.`)) out.push(`  ${t.id} 액터: ${t.get()}`);
       g.messages.forEach((m, k) => out.push(`  ${n}.m${k + 1} ${who.get(m.from)} → ${who.get(m.to)}: ${m.type === "return" ? "응답 " : ""}${m.text}`));
       for (const t of h.values()) if (t.frame && t.id.startsWith(`${n}.`)) out.push(`  ${t.id} ${t.kind}(${t.frame.type}) m${t.operand.first}~m${t.operand.last}: ${t.get()}`);

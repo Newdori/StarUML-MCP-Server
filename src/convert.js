@@ -6,7 +6,8 @@ const { xml: { guid, attr, ref, obj, box } } = require("./frames");
 
 const STATE = { object: "UMLObjectFlowState", send: "UMLSignalSendState", receive: "UMLSignalAcceptState" };
 const wires = g => (g.relations || []).filter(r => r.type === "connector");
-const needs = g => (g.type === "usecase" ? Boolean(g.boundary) : g.type === "activity" ? Boolean(g.across) || g.nodes.some(n => STATE[n.kind] || n.kind === "flowend") : g.type === "class" ? g.classes.some(c => (c.ports || []).length || (c.parts || []).length) : false);
+const needs = g => (g.type === "usecase" ? Boolean(g.boundary) : g.type === "activity" ? Boolean(g.across) || g.nodes.some(n => STATE[n.kind] || n.kind === "flowend") : g.type === "state" ? g.states.some(s => s.kind === "flowend") : g.type === "collaboration" ? Boolean(g.outline)
+  : g.classes || g.elements ? (g.classes || g.elements).some(c => c.kind === "artifact" || (c.ports || []).length || (c.parts || []).length) : false);
 
 const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 class Fragment {
@@ -51,7 +52,7 @@ const text = (name, type, value, at) => obj(name, type, guid(), [...(at ? around
 // refs: 엔진이 적어 준 "다이어그램번호.항목" → guid. v=도형, m=모델
 function convert(source, diagrams, refs) {
   const F = new Fragment(source), id = k => { if (!refs.has(k)) throw new Error(`항목 번호가 없습니다: ${k}`); return refs.get(k); };
-  const ports = new Map(); // 같은 클래스를 두 장에 그려도 포트 모델은 하나
+  const ports = new Map(), done = new Set(); // 같은 클래스를 두 장에 그려도 포트 모델은 하나
   diagrams.forEach((g, i) => {
     if (!needs(g)) return;
     if (g.type === "usecase") {
@@ -65,13 +66,22 @@ function convert(source, diagrams, refs) {
         g.flows.forEach((f, k) => { if (f.points.length > 1 && refs.has(`${i}.v.@flow${k}`)) F.body(id(`${i}.v.@flow${k}`), b => b.replace(/(<XPD:ATTR name="Points" type="Points">)[^<]*/, `$1${f.points.map(p => p.join(",")).join(";")}`)); });
       }
     }
-    if (g.type === "class") structure(F, g, i, id, ports);
+    if (g.type === "state") for (const n of g.states) if (n.kind === "flowend") { F.type(id(`${i}.m.${n.id}`), "UMLFinalState", "UMLFlowFinalState"); F.type(id(`${i}.v.${n.id}`), "UMLFinalStateView", "UMLFlowFinalStateView"); }
+    if (g.type === "collaboration") {
+      const view = id(`${i}.v.@frame`), set = id(`${i}.m.@iis`), m = guid(); F.type(view, "UMLTextView", "UMLFrameView");
+      F.body(view, b => b.replace(/<XPD:ATTR name="Text"[^>]*>[^]*?<\/XPD:ATTR>\r?\n/, "") + [ref("Model", m), ...text("NameLabel", "LabelView", g.frame), ...text("FrameTypeLabel", "LabelView", "sd")].join("\r\n") + "\r\n");
+      F.push(set, "OwnedFrames", [n => obj(n, "UMLFrame", m, [attr("Name", "string", g.frame), attr("FrameKind", "string", "sd"), ref("InteractionInstanceSet", set), attr("#Views", "integer", 1), ref("Views[0]", view)])]);
+    }
+    for (const e of g.elements || []) if (e.kind === "artifact") { // 두 장에 함께 그린 것은 모델이 하나입니다.
+      const m = id(`${i}.m.${e.id}`); if (!done.has(m)) { done.add(m); F.type(m, "UMLSignal", "UMLArtifact"); } F.type(id(`${i}.v.${e.id}`), "UMLSignalView", "UMLArtifactView");
+    }
+    if (g.classes || g.elements) structure(F, g, i, id, ports);
   });
   return F.text;
 }
 function structure(F, g, i, id, known) {
-  const at = new Map(), views = [], links = wires(g).map(r => ({ r, m: guid(), v: guid(), ends: [guid(), guid()] }));
-  for (const c of g.classes) {
+  const at = new Map(), views = [], list = g.classes || g.elements, links = wires(g).map(r => ({ r, m: guid(), v: guid(), ends: [guid(), guid()] }));
+  for (const c of list) {
     const model = id(`${i}.m.${c.id}`), holder = id(`${i}.v.${c.id}`), fresh = [];
     for (const p of c.ports || []) {
       const key = `${model}|${p.name}`, v = guid(), old = known.get(key), m = old || guid(), [cx, cy] = [p.x + 7, p.y + 7]; at.set(p.id, { m, v });
@@ -86,7 +96,7 @@ function structure(F, g, i, id, known) {
     }
   }
   for (const { r, m, v, ends } of links) {
-    const a = at.get(r.from), b = at.get(r.to), owner = g.classes.find(c => [...(c.ports || []), ...(c.parts || [])].some(p => p.id === r.from));
+    const a = at.get(r.from), b = at.get(r.to), owner = list.find(c => [...(c.ports || []), ...(c.parts || [])].some(p => p.id === r.from));
     F.push(id(`${i}.m.${owner.id}`), "OwnedConnectors", [n => obj(n, "UMLConnector", m, [...(r.label ? [attr("Name", "string", r.label)] : []), ref("Owner", id(`${i}.m.${owner.id}`)), attr("#Views", "integer", 1), ref("Views[0]", v), attr("#Ends", "integer", 2), ...[a, b].flatMap((e, k) => obj(`Ends[${k}]`, "UMLConnectorEnd", ends[k], [ref("Connector", m), ref("Role", e.m)]))])]);
     [a, b].forEach((e, k) => F.push(e.m, "ConnectorEnds", [n => [ref(n, ends[k])]]));
     const mid = middleOf(r.points);

@@ -2,7 +2,7 @@
 // StarUML 5.0.2 연결. 엔진을 cscript 로 실행하고 이미지를 PNG 로 바꿉니다.
 const fs = require("fs"), os = require("os"), path = require("path"), zlib = require("zlib");
 const { execFile } = require("child_process");
-const { arrange } = require("./layout"), { skeleton } = require("./frames"), { convert, needs } = require("./convert"), { pages, PAGE } = require("./pages");
+const { arrange } = require("./layout"), { skeleton } = require("./frames"), { convert, needs } = require("./convert"), { pages, tooBig, PAGE } = require("./pages");
 
 const ENGINE = path.join(__dirname, "engine", "staruml5_draw.js");
 const WINDIR = process.env.SystemRoot || "C:\\Windows";
@@ -87,6 +87,7 @@ function draw(a, { imageDir } = {}) {
     const diagrams = sheets.flat().map((x, i) => {
       const g = { ...arrange(x), ...(imageDir ? { image: path.join(dir, `${i}.bmp`) } : {}) };
       if (g.type === "sequence" && (g.frames.length || g.outline)) { g.skeleton = path.join(dir, `${i}.mfg`); fs.writeFileSync(g.skeleton, skeleton(g), "utf8"); }
+      const big = tooBig(g); if (big) told.push(`[안내] ${big}`);
       return g;
     });
     const later = diagrams.some(needs), refs = path.join(dir, "refs.txt"), piece = path.join(dir, "model.mfg"), save = a.save_as ? { saveAs: a.save_as } : {};

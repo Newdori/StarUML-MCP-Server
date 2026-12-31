@@ -1,11 +1,15 @@
 "use strict";
-// 시퀀스는 한 장에 모두 그립니다. StarUML 5 의 화면에 들어가지 않을 때만 여러 장으로 나눕니다.
+// 시퀀스는 한 장에 모두 그립니다. StarUML 5 의 화면에 들어가지 않을 때만 여러 장으로 나눕니다. 다른 종류는 나눌 곳을 정할 수 없어 알리기만 합니다.
 // 화면은 5000x5000 으로 고정돼 있습니다. 더 크게 그리면 그림 파일은 나오지만 창에서는 그 아래와 오른쪽을 보거나 고칠 수 없습니다.
-const { arrange } = require("./layout"), { framesOf, reaches, span } = require("./frames");
+const { arrange, shapes, segments } = require("./layout"), { framesOf, reaches, span } = require("./frames");
 const PAGE = 5000, ROOM = PAGE - 20, AGAIN = " (이어서)";
 
 function size(a) {
   const o = a.outline, N = Array.isArray(a.notes) ? a.notes : [];
+  if (a.type !== "sequence") {
+    const { boxes, labels, lines } = shapes(a), B = [...boxes.values(), ...labels, ...N], P = lines.flatMap(l => segments(l || [])).flat();
+    return { w: Math.max(...B.map(b => b.x + b.w), ...P.map(p => p[0])), h: Math.max(...B.map(b => b.y + b.h), ...P.map(p => p[1])) };
+  }
   return { w: Math.max(a.right, o ? o.x + o.w : 0, ...N.map(n => n.x + n.w)), h: Math.max(a.bottom, o ? o.y + o.h : 0, ...N.map(n => n.y + n.h)) };
 }
 const fits = g => { const s = size(arrange(g)); return s.w <= ROOM && s.h <= ROOM; };
@@ -51,4 +55,10 @@ function pages(g) {
   return out.map((p, i) => ({ ...p, name: `${g.name} (${i + 1}/${out.length})` }));
 }
 
-module.exports = { pages, size, PAGE };
+// 배치를 끝낸 그림이 화면보다 크면 알릴 글
+function tooBig(a) {
+  const { w, h } = size(a), out = [w > PAGE && "오른쪽", h > PAGE && "아래쪽"].filter(Boolean);
+  return out.length ? `'${a.name}' 은 크기가 ${Math.ceil(w)}x${Math.ceil(h)} 이라 StarUML 화면(${PAGE}x${PAGE})을 넘습니다. 넘는 ${out.join("과 ")} 부분은 그림 파일에는 나오지만 창에서 보거나 고칠 수 없습니다. 창에서 고치려면 항목을 나눠 여러 장으로 그리세요.` : "";
+}
+
+module.exports = { pages, size, tooBig, PAGE };

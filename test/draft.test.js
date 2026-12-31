@@ -10,6 +10,12 @@ test("네 종류의 초안이 모두 소스 근거를 갖고 검사를 통과", 
   assert.equal(g.usecase.usecases[0].name, "주문을 생성한다"); assert.match(g.sequence.messages.find(x => x.text === "pay").source, /OrderServiceImpl\.java:26$/);
   assert.ok(g.classoverview.relations.every(x => x.type !== "dependency")); assert.ok(g.classoverview.classes.every(c => !c.attributes)); assert.ok(g.classfull.classes.some(c => c.attributes.length));
 });
+test("협력 초안은 시퀀스와 같은 호출을 갖고, 초안을 만들 수 없는 종류는 이유를 알린다", () => {
+  const r = run({ types: ["sequence", "collaboration"], entries: ["POST /orders"] }), [s, c] = r.spec.diagrams, name = m => `${m.from}>${m.to}:${m.text}`;
+  assert.deepEqual(c.messages.map(name), s.messages.filter(m => m.type !== "return").map(name)); assert.ok(c.messages.length > 3); assert.equal(c.frames, undefined); assert.deepEqual(check(r.spec).errors, []); assert.match(r.notes.join(), /협력 .*응답과 조건·반복 2개는 넣지 않았습니다/);
+  const h = report(r, "D1"); assert.match(h, /2\.m2 .* → /); assert.doesNotMatch(h, /2\.f1/); const q = refine(r.spec, { "2.actor": "고객" }, ["2.m3"], { notes: [{ target: "2.m4", text: "확인" }] }); assert.deepEqual(q.ignored, []); assert.equal(q.spec.diagrams[1].messages.length, c.messages.length - 1); assert.deepEqual(q.spec.diagrams[1].notes, [{ target: "m3", text: "확인" }]); assert.deepEqual(check(q.spec).errors, []);
+  assert.throws(() => run({ types: ["state", "deployment"] }), /상태, 배치 .*staruml_draw_custom/); assert.match(run({ types: ["class", "component"] }).excluded.join(), /컴포넌트 \(소스만으로/);
+});
 test("대상 고르기: 진입점, 클래스 이름, 장 수 제한", () => {
   assert.deepEqual(run({ types: ["class"], classes: ["order", "OrderService"] }).spec.diagrams[0].classes.map(c => c.name).sort(), ["Order", "OrderService"]);
   const r = run({ types: ["sequence"], max_diagrams: 1 }); assert.equal(r.spec.diagrams.length, 1); assert.match(r.excluded.join(), /entries 로 고르거나/);
@@ -17,8 +23,17 @@ test("대상 고르기: 진입점, 클래스 이름, 장 수 제한", () => {
 });
 
 const rim = b => [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h], [b.x, b.y]];
-const owner = (g, id) => ((g.classes || []).find(c => [...(c.ports || []), ...(c.parts || [])].some(p => p.id === id)) || {}).id;
+const owner = (g, id) => ((g.classes || g.elements || []).find(c => [...(c.ports || []), ...(c.parts || [])].some(p => p.id === id)) || {}).id;
 const within = (g, id, x) => (g.relations || []).some(r => r.type === "connector" && r.label && x.t.includes(r.label) && owner(g, r.from) === id && owner(g, r.to) === id); // 클래스 안의 연결선 이름. 그 클래스에서 나가는 선은 테두리 밖만 그려지므로 겹치지 않습니다.
+const outer = (g, id) => { const p = []; for (let n = (g.states || g.elements || []).find(x => x.id === (owner(g, id) || id)); n; n = (g.states || g.elements).find(x => x.id === n.in)) p.push(n.id); return p; }; // 자신과, 자신을 담은 항목들
+const fits = (b, x) => x.x >= b.x && x.y >= b.y && x.x + x.w <= b.x + b.w && x.y + x.h <= b.y + b.h;
+// 담긴 도형은 바깥 도형 안에 온전히 들어가고, 나머지 도형끼리와 선끼리는 겹치지 않아야 함
+function apart(a, lines, bad) {
+  const B = a.states || a.elements || a.participants;
+  B.forEach((p, i) => B.slice(i + 1).forEach(q => { const [o, n] = outer(a, p.id).includes(q.id) ? [q, p] : [p, q], held = outer(a, n.id).includes(o.id); if (held ? !fits({ x: o.x + 4, y: o.y + 24, w: o.w - 8, h: o.h - 28 }, n) : hit(p, q)) bad.push(`도형 ${p.id} 와 ${q.id} ${held ? "의 안팎이 맞지 않음" : "겹침"}`); }));
+  const S = lines.flatMap((l, i) => segments(l.pts).map(s => ({ i, l, s })));
+  S.forEach((p, k) => S.slice(k + 1).forEach(q => { if (p.i === q.i || p.l.to === q.l.to) return; for (const [u, v] of [[0, 1], [1, 0]]) if ([p.s[1], ...q.s].every(c => c[u] === p.s[0][u])) { const r = [p.s, q.s].map(s => s.map(c => c[v]).sort((x, y) => x - y)); if (Math.min(r[0][1], r[1][1]) - Math.max(r[0][0], r[1][0]) > 4) bad.push(`선 ${p.l.from}→${p.l.to} 과 ${q.l.from}→${q.l.to} 이 포개짐`); } }));
+}
 // 가독성: 라벨이 도형, 선, 다른 라벨에 가리지 않고 선이 도형을 가로지르지 않아야 함
 function overlaps(g) {
   const a = arrange(g), bad = [], box = new Map(), lines = [], labels = [];
@@ -36,8 +51,8 @@ function overlaps(g) {
     });
     if (a.outline) lines.push({ from: "sd", pts: rim(a.outline) });
   } else {
-    [...(a.nodes || []), ...(a.classes || []), ...(a.usecases || []), ...(a.actors || [])].forEach(n => { box.set(n.id, n); if (n.text) labels.push({ t: n.name, ...n.text }); });
-    (a.flows || a.relations || a.links).forEach(l => { lines.push({ pts: l.points, from: l.from, to: l.to }); if (l.guard) lab(l.label, guardText(l.guard)); if (g.type === "class") { lab(l.labelAt, `-${l.label}`); lab(l.multAt, l.multiplicity); } if (g.type === "usecase" && l.label) lab(l.label, `<<${l.type}>>`); });
+    [...(a.nodes || []), ...(a.classes || []), ...(a.usecases || []), ...(a.actors || []), ...(a.states || []), ...(a.elements || []), ...(a.participants || [])].forEach(n => { box.set(n.id, n); if (n.text && n.text.w) labels.push({ t: n.name, ...n.text }); });
+    (a.flows || a.relations || a.transitions || a.links).forEach(l => { lines.push({ pts: l.points, from: l.from, to: l.to }); if (g.type === "state") { if (l.text && !l.label) bad.push(`'${l.text}' 의 자리가 없음`); lab(l.label, l.text); } else if (l.guard) lab(l.label, guardText(l.guard)); if (g.elements && l.label) { if (!l.labelAt) bad.push(`'${l.label}' 의 자리가 없음`); lab(l.labelAt, l.label); } if (g.type === "class") { lab(l.labelAt, `-${l.label}`); lab(l.multAt, l.multiplicity); } if (g.type === "usecase" && l.label) lab(l.label, `<<${l.type}>>`); });
     if (g.type === "activity") (a.lanes || []).forEach((l, k) => {
       lines.push({ from: l.name, pts: rim(l), lane: true });
       for (const n of a.nodes) if (["fork", "join"].includes(n.kind) && hit(n, l)) { // 막대는 이어진 노드가 있는 레인까지만 넘어갑니다.
@@ -45,16 +60,20 @@ function overlaps(g) {
       }
     });
     if (a.boundary) { lines.push({ from: "경계", pts: rim(a.boundary) }); labels.push({ t: a.boundary.name, x: a.boundary.x + a.boundary.w - textWidth(a.boundary.name) - 6, y: a.boundary.y + 4, w: textWidth(a.boundary.name), h: LABEL_H }); }
-    (a.classes || []).forEach(c => { (c.ports || []).forEach(p => lab(p.nameAt, p.name)); });
+    (a.messages || []).forEach(m => { labels.push({ t: `화살표 ${m.text}`, x: m.arrow[0] - 20, y: m.arrow[1] - 3, w: 40, h: 5 }); lab(m.label, m.shown); lab(m.stereo, `<<${m.type}>>`); });
+    if (a.outline) { lines.push({ from: "sd", pts: rim(a.outline) }); labels.push({ t: "sd", x: 13, y: 13, w: textWidth(a.frame) + 40, h: 20 }); }
+    if (g.type === "state" || g.elements || g.type === "collaboration") apart(a, lines, bad);
+    for (const n of a.states || a.elements || []) if ((a.states || a.elements).some(x => x.in === n.id)) labels.push({ t: n.name, x: n.x + n.w / 2 - textWidth(n.name) / 2, y: n.y + 12, w: textWidth(n.name), h: LABEL_H });
+    (a.classes || a.elements || []).forEach(c => { (c.ports || []).forEach(p => lab(p.nameAt, p.name)); });
     (a.relations || []).filter(l => l.viaPoints).forEach(l => lines.push({ from: l.from, to: l.via, pts: l.viaPoints }));
   }
   (a.notes || []).forEach((n, i) => { for (const [id, b] of box) if (hit(n, b)) bad.push(`메모 ${i + 1} 이 ${id} 와 겹침`); for (const l of lines) if (segments(l.pts).some(s => crosses(s[0], s[1], n))) bad.push(`메모 ${i + 1} 이 선 ${l.from}→${l.to || ""} 을 가림`); for (const x of labels) if (hit(n, x)) bad.push(`메모 ${i + 1} 이 '${x.t}' 을 가림`); });
-  if (g.type === "class" || g.type === "activity") for (const l of lines) if (segments(l.pts).some(([p, q]) => p[0] !== q[0] && p[1] !== q[1])) bad.push(`선 ${l.from}→${l.to} 이 비스듬함`);
-  for (const l of lines) for (const [id, b] of box) if (!(l.lane && ["fork", "join"].includes(b.kind)) && ![l.from, l.to].some(e => e === id || owner(g, e) === id) && segments(l.pts).some(s => crosses(s[0], s[1], { x: b.x + 2, y: b.y + 2, w: b.w - 4, h: b.h - 4 }))) bad.push(`선 ${l.from}→${l.to} 이 ${id} 를 가로지름`);
-  labels.forEach((x, i) => { for (const [id, b] of box) if (hit(x, b) && !within(g, id, x)) bad.push(`'${x.t}' 이 도형 ${id} 와 겹침`); for (const l of lines) if (![l.from, l.to].some(e => within(g, e, x)) && segments(l.pts).some(s => crosses(s[0], s[1], x))) bad.push(`'${x.t}' 이 선 ${l.from || ""}→${l.to || ""} 과 겹침`); labels.slice(i + 1).forEach(y => { if (hit(x, y)) bad.push(`'${x.t}' 과 '${y.t}' 겹침`); }); });
+  if (g.type !== "usecase" && g.type !== "sequence") for (const l of lines) if (segments(l.pts).some(([p, q]) => p[0] !== q[0] && p[1] !== q[1])) bad.push(`선 ${l.from}→${l.to} 이 비스듬함`);
+  for (const l of lines) for (const [id, b] of box) if (!(l.lane && ["fork", "join"].includes(b.kind)) && ![l.from, l.to].some(e => e === id || owner(g, e) === id || outer(g, e).includes(id)) && segments(l.pts).some(s => crosses(s[0], s[1], { x: b.x + 2, y: b.y + 2, w: b.w - 4, h: b.h - 4 }))) bad.push(`선 ${l.from}→${l.to} 이 ${id} 를 가로지름`);
+  labels.forEach((x, i) => { for (const [id, b] of box) if (hit(x, b) && !within(g, id, x) && !(fits(b, x) && (g.states || g.elements || []).some(n => n.in === id))) bad.push(`'${x.t}' 이 도형 ${id} 와 겹침`); for (const l of lines) if (![l.from, l.to].some(e => within(g, e, x)) && segments(l.pts).some(s => crosses(s[0], s[1], x))) bad.push(`'${x.t}' 이 선 ${l.from || ""}→${l.to || ""} 과 겹침`); labels.slice(i + 1).forEach(y => { if (hit(x, y)) bad.push(`'${x.t}' 과 '${y.t}' 겹침`); }); });
   return bad;
 }
-for (const d of DIRS) test(`가독성: ${d}`, () => { const r = draft({ project_root: fixture(d), types: ALL, detail: "both", max_diagrams: 10 }); for (const g of r.spec.diagrams) assert.deepEqual(overlaps(g), [], g.name); });
+for (const d of DIRS) test(`가독성: ${d}`, () => { const r = draft({ project_root: fixture(d), types: [...ALL, "collaboration"], detail: "both", max_diagrams: 10 }); for (const g of r.spec.diagrams) assert.deepEqual(overlaps(g), [], g.name); });
 test("가독성: AI 가 다듬은 긴 한글 이름", () => {
   const r = run({ types: ALL, detail: "both" }), long = " 아주 긴 이름을 붙인 경우";
   for (const g of r.spec.diagrams) { [...(g.nodes || []), ...(g.usecases || [])].forEach(n => { if (!["start", "end"].includes(n.kind)) n.name = `이름 ${n.id}${long}`; }); (g.frames || []).forEach(f => f.operands.forEach(o => { o.guard = `조건${long}`; })); assert.deepEqual(overlaps(g), [], g.name); }
@@ -67,6 +86,42 @@ test("가독성: 무작위 그래프 60개", () => {
     const o = overlaps({ type: "class", name: `t${t}`, detail: "full", classes, relations }); total++; if (o.length) bad.push(`${t}: ${o.join("; ")}`);
   }
   assert.deepEqual(bad, [], `${bad.length}/${total}`);
+});
+
+// 상태, 배치, 협력은 담는 관계와 글자 자리가 많아 무작위로도 확인합니다.
+const RANDOM = (() => {
+  let seed = 11; const rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n, A = { assumed: true }, W = ["접수", "결제 대기", "배송 준비 중", "확인", "긴 이름을 가진 상태입니다", "Done", "Order"], word = () => W[rnd(W.length)], many = (n, fn) => Array.from({ length: n }, (_, k) => fn(k));
+  return {
+    state() {
+      const n = 4 + rnd(9), S = [{ id: "i", kind: "start" }], T = [{ from: "i", to: "s0" }], big = [];
+      for (let k = 0; k < n; k++) { const s = { id: `s${k}`, name: word() + k, ...A }; if (rnd(4) === 0) big.push(s.id); else if (big.length && rnd(2)) s.in = big[rnd(big.length)]; if (rnd(5) === 0) s.entry = "기록한다"; S.push(s); }
+      for (let k = 0; k < n + 3; k++) { const a = S[1 + rnd(n)], b = S[rnd(9) ? 1 + rnd(n) : S.indexOf(a)]; if (a.in !== b.id && b.in !== a.id) T.push({ from: a.id, to: b.id, ...(rnd(4) ? { event: word() } : {}), ...(rnd(3) ? {} : { guard: word() }), ...A }); }
+      return { type: "state", states: S, transitions: T };
+    },
+    deployment() {
+      const n = 4 + rnd(9), E = [], R = [], wired = new Set(), up = id => { const p = []; for (let e = E.find(x => x.id === id); e; e = E.find(x => x.id === e.in)) p.push(e.id); return p; }, open = e => (e.ports || []).find(p => !wired.has(p.id));
+      for (let k = 0; k < n; k++) { const at = E.filter(e => ["node", "package"].includes(e.kind)), e = { id: `e${k}`, kind: ["node", "package", "component", "artifact", "interface", "node"][rnd(6)], name: word() + k, ...A }; if (at.length && rnd(2)) e.in = at[rnd(at.length)].id; if (!["package", "interface"].includes(e.kind) && rnd(3) === 0) e.ports = many(1 + rnd(3), i => ({ id: `p${k}_${i}`, name: `port${i}` })); E.push(e); }
+      for (let k = 0; k < n + 2; k++) { const a = E[rnd(n)], b = E[rnd(n)]; if (up(a.id).includes(b.id) || up(b.id).includes(a.id)) continue; const p = open(a), q = open(b); if (p && q && rnd(2)) { wired.add(p.id).add(q.id); R.push({ type: "connector", from: p.id, to: q.id, label: word(), ...A }); } else R.push({ type: b.kind === "interface" && !["package", "interface"].includes(a.kind) ? "realization" : "dependency", from: a.id, to: b.id, ...(rnd(2) ? { label: word() } : {}), ...A }); }
+      return { type: "deployment", elements: E, relations: R };
+    },
+    collaboration() {
+      const n = 2 + rnd(6);
+      return { type: "collaboration", participants: many(n, k => ({ id: `p${k}`, name: word() + k, ...(rnd(4) ? {} : { kind: "actor" }) })), messages: many(3 + rnd(14), () => { const a = rnd(n); return { from: `p${a}`, to: `p${rnd(5) ? rnd(n) : a}`, type: ["call", "call", "async", "return", "request", "create"][rnd(6)], text: ["pay", "checkStock", "create", "validateRequest"][rnd(4)], ...(rnd(4) ? {} : { loop: "항목마다" }), ...(rnd(5) ? {} : { branch: "재고 있음" }), ...A }; }), ...(rnd(3) ? {} : { frame: "주문" }) };
+    }
+  };
+})();
+for (const type of Object.keys(RANDOM)) test(`가독성: 무작위 ${type} 60개`, () => {
+  const bad = []; for (let t = 0; t < 60; t++) { const g = { name: `t${t}`, ...RANDOM[type]() }; assert.deepEqual(check({ project_root: fixture("shop-java"), model: "m", diagrams: [JSON.parse(JSON.stringify(g))] }).errors, [], `${type} ${t}`); const o = overlaps(g); if (o.length) bad.push(`${t}: ${o.join("; ")}`); }
+  assert.deepEqual(bad, []);
+});
+test("협력: 화살표가 붙는 가운데 구간에 글자 자리가 있다", () => {
+  for (const g of [require("./all-items").diagrams.find(d => d.type === "collaboration"), ...Array.from({ length: 40 }, (_, t) => ({ name: `t${t}`, ...RANDOM.collaboration() }))]) {
+    const a = arrange(g); for (const l of a.links) { const k = Math.floor((l.points.length - 1) / 2), [p, q] = [l.points[k], l.points[k + 1]]; assert.equal(p[1], q[1], g.name); for (const i of l.messages) { const x = a.messages[i].arrow[0]; if (l.from !== l.to) assert.ok(p[0] < q[0] && x - 20 >= p[0] && x + 20 <= q[0], `${g.name} 메시지 ${i + 1}`); } }
+  }
+});
+test("상태: 안에 든 상태는 바깥 상태보다 뒤에 그리고, 자기 전이는 테두리에서 시작한다", () => {
+  const a = arrange(require("./all-items").diagrams.find(d => d.type === "state")), at = id => a.states.findIndex(s => s.id === id); for (const s of a.states) if (s.in) assert.ok(at(s.in) < at(s.id), s.id);
+  const own = a.transitions.find(t => t.from === t.to), b = a.states[at(own.from)]; assert.equal(own.points.length, 4); assert.deepEqual([own.points[0][0], own.points[3][0]], [b.x + b.w, b.x + b.w]); assert.equal(own.text, "수량 변경 [ 출고 전 ] / 다시 계산");
 });
 
 test("그리기에 실패하면 무엇이 남았는지에 맞게 안내한다", () => {
@@ -131,7 +186,7 @@ test("상자: 어긋나게 겹치거나 칸이 맞지 않으면 거부", () => {
 });
 test("StarUML 도구 상자의 모든 항목: 검사, 가독성", () => {
   const spec = require("./all-items"); assert.deepEqual(check(spec).errors, []); for (const g of spec.diagrams) assert.deepEqual(overlaps(g), [], g.name);
-  assert.deepEqual(spec.diagrams.map(g => needs(arrange(g))), [true, true, true, true, false]);
+  assert.deepEqual(spec.diagrams.map(g => needs(arrange(g))), [true, true, true, true, false, true, true, true, true]);
 });
 test("스윔레인: 노드는 제 레인 안에, 막대는 이어진 흐름을 덮는다", () => {
   for (const g of require("./all-items").diagrams.filter(d => d.type === "activity")) {
@@ -158,6 +213,12 @@ test("종류 바꾸기: 해당 항목만 바꾸고 목록 번호를 이어 붙�
   F.push("M", "Views", [n => [`<XPD:REF name="${n}">W</XPD:REF>`]]); assert.match(F.text, /#Views" type="integer">2<[^]*Views\[0\]">V<[^]*Views\[1\]">W<[^]*OwnedElements/); F.push("M", "OwnedPorts", [n => O(n, "UMLPort", "P").split("\r\n")]); assert.match(F.text, /#OwnedPorts" type="integer">9</); assert.match(F.text, /#OwnedPorts" type="integer">1<[^]*OwnedPorts\[0\]" type="UMLPort"/);
   F.type("C", "UMLClass", "UMLArtifact"); assert.match(F.text, /type="UMLArtifact" guid="C"/); assert.throws(() => F.type("C", "UMLClass", "X"), /아닙니다/); assert.throws(() => F.find("zz"), /없는/);
   assert.throws(() => convert("<x/>", [{ type: "usecase", boundary: { name: "a" } }], new Map()), /항목 번호/);
+});
+test("종류 바꾸기: 아티팩트, 흐름 종료, 협력의 sd 프레임", () => {
+  const O = (t, g, ...b) => [`<XPD:OBJ name="x" type="${t}" guid="${g}">`, ...b, "</XPD:OBJ>"].join("\r\n"), src = [O("UMLSignal", "A"), O("UMLSignalView", "AV"), O("UMLSignalView", "AW"), O("UMLFinalState", "F"), O("UMLFinalStateView", "FV"), O("UMLTextView", "T", '<XPD:ATTR name="Text" type="string">주문</XPD:ATTR>'), O("UMLInteractionInstanceSet", "I"), O("UMLDeploymentDiagramView", "D"), O("UMLDeploymentDiagramView", "E")].join("\r\n") + "\r\n";
+  const jar = { elements: [{ id: "a", kind: "artifact" }] }, r = convert(src, [{ type: "deployment", ...jar }, { type: "component", ...jar }, { type: "state", states: [{ id: "f", kind: "flowend" }] }, { type: "collaboration", frame: "주문", outline: {} }], new Map([["0.m.a", "A"], ["0.v.a", "AV"], ["1.m.a", "A"], ["1.v.a", "AW"], ["0.v.@diagram", "D"], ["1.v.@diagram", "E"], ["2.m.f", "F"], ["2.v.f", "FV"], ["3.v.@frame", "T"], ["3.m.@iis", "I"]]));
+  for (const t of ['UMLArtifact" guid="A"', 'UMLArtifactView" guid="AV"', 'UMLArtifactView" guid="AW"', 'UMLFlowFinalState" guid="F"', 'UMLFlowFinalStateView" guid="FV"', 'UMLFrameView" guid="T"']) assert.ok(r.includes(`type="${t}`), t);
+  assert.doesNotMatch(r, /UMLSignal|UMLTextView/); const frame = /type="UMLFrame" guid="([^"]+)"/.exec(r)[1]; assert.ok(r.includes(`<XPD:REF name="Model">${frame}<`)); assert.match(r, /name="Views\[0\]">T</);
 });
 test("열거형: 값을 읽고 메서드로 착각하지 않는다", () => project({ "A.java": "public enum St {\n  @Deprecated NEW(\"c, d\"), PAID { int f() { return 1; } },\n  SENT;\n  private String code;\n  public boolean done() { return true; }\n}\n", "b.ts": "export enum Color { Red = 1, Green }\n", "c.cs": "namespace N { public enum Level { [X] Low, Mid = 5 } }\n", "d.py": "from enum import Enum\nclass Kind(Enum):\n    A = 1\n    def f(self):\n        x = 1\n", "e.cpp": "enum class Mode { Idle, Run };\n", "f.kt": "enum class Way(val n: Int) { UP(1), DOWN(2); fun go() = n }\n" }, d => {
   const r = draft({ project_root: d, types: ["class"] }), c = Object.fromEntries(r.spec.diagrams[0].classes.map(x => [x.name, x])); assert.ok(Object.values(c).every(x => x.kind === "enum"));
@@ -321,4 +382,22 @@ for (const lang of ["c", "py"]) test(`정리: 무작위 조건문에서 상자�
     } });
     assert.equal(bad.length, 0, `${bad.length}/${N * 2}\n${bad.sort((a, b) => a.length - b.length).slice(0, 3).join("\n---\n")}`);
   } finally { fs.rmSync(dir, { recursive: true }); }
+});
+
+// ── 화면 크기: 시퀀스가 아닌 종류는 나누지 않고 알립니다 ──
+const { tooBig } = require("../src/pages");
+test("화면 크기: 시퀀스가 아닌 그림이 화면을 넘으면 크기와 넘는 쪽을 알린다", () => {
+  const word = "매우길게적은상태의이름과설명", fan = n => ({ type: "state", name: "퍼짐", states: Array.from({ length: n + 1 }, (_, i) => ({ id: `s${i}`, name: `${word}${word}${i}` })), transitions: Array.from({ length: n }, (_, i) => ({ from: "s0", to: `s${i + 1}`, event: `${word}${i}` })) });
+  const a = put_(fan(23)), s = size(a); assert.ok(s.w > PAGE && s.h < PAGE, JSON.stringify(s)); assert.match(tooBig(a), /'퍼짐' 은 크기가 \d+x\d+ .*오른쪽 부분은/); assert.doesNotMatch(tooBig(a), /아래쪽/); assert.equal(pages(fan(23)).length, 1);
+  assert.equal(tooBig(put_(fan(3))), "");
+  const row = { type: "collaboration", name: "한 줄", participants: Array.from({ length: 10 }, (_, i) => ({ id: `p${i}`, name: `참여자${i}` })), messages: Array.from({ length: 9 }, (_, i) => ({ from: `p${i}`, to: `p${i + 1}`, type: "call", text: "requestSomethingWithAVeryLongName", args: "firstArgument, secondArgument, thirdArgument, fourthArgument, fifthArgument" })) };
+  assert.match(tooBig(put_(row)), /StarUML 화면\(5000x5000\)을 넘습니다/);
+  for (const g of require("./all-items").diagrams) if (g.type !== "sequence") { const x = put_(g), z = size(x); assert.equal(tooBig(x), "", g.name); assert.ok(z.w > 100 && z.h > 100, `${g.name} ${JSON.stringify(z)}`); }
+});
+test("협력 초안: skip 이 적용되고, 시퀀스와 함께 그려도 뺀 호출을 두 번 세지 않는다", () => {
+  const files = { "main.c": "void Run(int a) {\n  if (APP_OK == a) {\n    WriteLog(1);\n    Work(1);\n  }\n  WriteLog(2);\n}\n", "log.c": "void WriteLog(int a) {\n  a++;\n}\n", "work.c": "void Work(int a) {\n  a++;\n}\n" };
+  const make = types => project(files, d => draft({ project_root: d, types, entries: ["Run"], skip: ["WriteLog"] })), notes = r => r.notes.join("\n");
+  const both = make(["sequence", "collaboration"]), one = make(["collaboration"]);
+  for (const r of [both, one]) { assert.match(notes(r), /skip 으로 뺀 호출: WriteLog 2번/); assert.match(notes(r), /협력 'Run.*응답과 조건·반복 1개는/); const c = r.spec.diagrams.at(-1); assert.equal(c.type, "collaboration"); assert.deepEqual(c.messages.map(m => m.text).slice(1), ["Work"]); }
+  assert.match(notes(both), /오류 검사만 하는 상자 1개/); assert.doesNotMatch(notes(one), /오류 검사만|all_checks|시퀀스 '/); // 협력에는 상자가 없어 권할 것이 없습니다.
 });
