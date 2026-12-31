@@ -302,14 +302,27 @@ function exportOpened(app, spec) {
   if (!done && !failed) { failed++; log("[실패] 내보낼 다이어그램이 열려 있지 않습니다."); }
 }
 
+// StarUML 은 저장이 거부되어도 파일 이름을 바꾸고 '수정됨' 표시를 끕니다. 그대로 닫으면 묻지도 않고 그림이 사라집니다.
+function unsaved(pm, fso) { return pm.Modified || pm.UnitsModified || !!(pm.FileName && !fso.FileExists(pm.FileName)); }
+function save(app, file, fso) {
+  var pm = app.ProjectManager, reason = "";
+  try { pm.SaveProjectAs(file); } catch (e) { reason = why(e); }
+  if (!reason && fso.FileExists(file) && fso.GetFile(file).Size > 0) { log("[저장] " + file); return; }
+  log("[저장 실패] " + file + " : " + (reason || "저장했다고 나왔지만 파일이 없습니다."));
+  // 다시 '수정됨' 으로 만들어 StarUML 을 닫을 때 저장할지 묻게 합니다.
+  attempt("수정됨 표시", function () { var p = app.GetProject(), t = p.Title; p.Title = t + " "; p.Title = t; });
+}
+
 function draw(app, spec, fso) {
   var pm = app.ProjectManager, f = app.UMLFactory, project = null, model, fresh = false, i;
   if (!spec.model || !spec.diagrams || !spec.diagrams.length) { bad("model 또는 diagrams 가 없습니다."); }
   for (i = 0; i < spec.diagrams.length; i++) { if (!DRAW.hasOwnProperty(spec.diagrams[i].type)) { bad("알 수 없는 다이어그램 종류: " + spec.diagrams[i].type); } }
   if (spec.saveAs && fso.FileExists(spec.saveAs)) { bad("saveAs 파일이 이미 있습니다: " + spec.saveAs); }
   try { project = app.GetProject(); } catch (e0) { }
+  // 저장할 파일을 받으면 새 프로젝트에 그립니다. 열려 있는 프로젝트에 저장하지 않은 내용이 있으면 건드리지 않습니다.
+  if (project && spec.saveAs && !spec.newProject && !unsaved(pm, fso)) { spec.newProject = true; }
   if (project && spec.newProject) {
-    if (pm.Modified || pm.UnitsModified) { bad("StarUML에 저장하지 않은 변경이 있어 새 프로젝트를 열지 않았습니다. 먼저 저장하거나 new_project 없이 실행하세요."); }
+    if (unsaved(pm, fso)) { bad("StarUML에 저장하지 않은 변경이 있어 새 프로젝트를 열지 않았습니다. 먼저 저장하거나 new_project 없이 실행하세요."); }
     pm.CloseProject(); project = null;
   }
   if (!project) { pm.NewProject(); project = app.GetProject(); fresh = true; log("새 프로젝트를 만들었습니다."); }
@@ -327,8 +340,8 @@ function draw(app, spec, fso) {
     if (g.image) { attempt("이미지 " + g.name, function () { dgm.DiagramView.ExportDiagramAsBitmap(g.image); log("[이미지] " + g.image + "\t" + g.name); }); }
   }
   if (spec.saveAs) {
-    if (!fresh) { log("[안내] 이미 열려 있던 프로젝트에 추가했으므로 " + spec.saveAs + " 로 저장하지 않았습니다. StarUML에서 직접 저장하세요."); }
-    else { attempt("저장", function () { pm.SaveProjectAs(spec.saveAs); log("[저장] " + spec.saveAs); }); }
+    if (!fresh) { log("[안내] 이미 열려 있던 프로젝트에 추가했으므로 " + spec.saveAs + " 로 저장하지 않았습니다. 사용자에게 StarUML에서 Ctrl+S로 저장하라고 알리세요. .uml 파일을 직접 만들면 안 됩니다."); }
+    else { save(app, spec.saveAs, fso); }
   }
 }
 
@@ -343,7 +356,7 @@ function main() {
     else if (action === "export") { exportOpened(app, spec); }
     else if (action === "status") {
       var p = null; try { p = app.GetProject(); } catch (e0) { }
-      log(p ? "프로젝트: " + (app.ProjectManager.FileName || "(저장 안 됨)") + (app.ProjectManager.Modified ? " *수정됨" : "") : "열린 프로젝트 없음");
+      log(p ? "프로젝트: " + (app.ProjectManager.FileName || "(저장 안 됨)") + (unsaved(app.ProjectManager, fso) ? " *저장하지 않은 내용 있음" : "") : "열린 프로젝트 없음");
       for (var i = 0; p && i < app.GetOpenedDiagramCount(); i++) { log("- " + app.GetOpenedDiagramAt(i).Name); }
     } else { bad("알 수 없는 action: " + action); }
   } catch (e) { failed++; log("[중단] " + why(e)); }

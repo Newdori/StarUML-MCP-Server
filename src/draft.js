@@ -1,6 +1,6 @@
 "use strict";
 // 소스 정적 분석으로 다이어그램 정의의 초안을 만듭니다. 이름은 코드에 적힌 그대로이고,
-// MCP 클라이언트의 AI(Claude 등)가 소스를 읽고 다듬어 staruml_draw 로 그립니다.
+// MCP 클라이언트의 AI(Claude 등)는 번호와 새 이름만 보내 다듬습니다. 정의 전체를 다시 쓰게 하면 작은 모델은 중간에 망가뜨리기 때문입니다.
 const { open } = require("./analyzer/project");
 const flow = require("./analyzer/flow"), classModel = require("./analyzer/model");
 const { TYPES, TYPE_LABEL, LIMIT } = require("./schema");
@@ -8,7 +8,12 @@ const { check } = require("./validate");
 const path = require("path");
 
 const ACTOR = { http: "사용자", ui: "사용자", cli: "사용자", tool: "AI 클라이언트", main: "사용자", api: "호출 프로그램", schedule: "스케줄러", message: "메시지 브로커" };
-const list = v => (Array.isArray(v) ? v : []), text = v => (typeof v === "string" ? v.trim() : ""), cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+// 배열 대신 문자열 하나나 JSON 문자열을 보내는 모델도 있습니다.
+const list = v => {
+  if (typeof v === "string") { const s = v.trim(); if (/^\[/.test(s)) { try { return list(JSON.parse(s)); } catch { /* 아래에서 처리 */ } } return s ? s.split(",").map(x => x.trim()).filter(Boolean) : []; }
+  return Array.isArray(v) ? v : [];
+};
+const text = v => (typeof v === "string" ? v.trim() : ""), cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 const describe = e => `${e.id} [${e.kind}] ${e.label} → ${e.fn.cls || e.fn.mod}.${e.fn.name}${e.roles.length ? ` (권한: ${e.roles.join(", ")})` : ""}${e.fn.doc ? ` : ${e.fn.doc}` : ""}`;
 
 class Drafter {
@@ -36,6 +41,10 @@ class Drafter {
   sequence(e) {
     const t = this.project.trace(e), keep = new Set(t.steps.map(s => s.id));
     this.notes.push(...t.notes);
+    // 같은 함수 안에서 되풀이되는 자기 호출은 처음 것만 남깁니다. 그대로 두면 C 소스는 같은 줄로 가득 찹니다.
+    const seen = new Set(), again = new Set();
+    for (const s of t.steps) { const k = `${s.parent ? s.parent.id : ""}|${s.method}`; if (again.has(s.parent && s.parent.id) || (s.from === s.to && seen.has(k))) { again.add(s.id); keep.delete(s.id); } seen.add(k); }
+    if (again.size) this.notes.push(`시퀀스 '${e.label}': 조건만 다르고 되풀이되는 내부 호출 ${again.size}개를 줄였습니다.`);
     if (!t.steps.length) { this.excluded.push(`${e.label} (따라갈 호출이 없음)`); return null; }
     // 한도를 넘으면 깊은 호출과 자기 호출부터 뺍니다.
     const parts = () => new Set([t.participants[0].id, ...t.steps.filter(s => keep.has(s.id)).flatMap(s => [s.from, s.to])]);
@@ -139,12 +148,6 @@ function draft(a) {
   return { spec, notes: [...new Set(d.notes)], excluded: d.excluded };
 }
 
-const GUIDE = {
-  usecase: "유스케이스: 이름을 '주문을 취소한다' 같은 사용자 목표로, 액터를 역할 이름으로 고칩니다. 목적이 같은 것은 합치고, 항상 함께 실행되면 include, 조건부면 extend 를 links 에 더합니다.",
-  sequence: "시퀀스: 클래스명과 call 의 메서드명은 그대로 두고, 액터 이름과 branch·loop 를 '선결제 주문'처럼 뜻이 통하는 말로 고칩니다. 흐름 이해에 필요 없는 호출은 빼도 됩니다.",
-  activity: "활동: 작업은 '재고를 차감한다', 분기는 '선결제 주문인가?', 예외는 '예외: 주문 항목 없음'처럼 고칩니다.",
-  class: "클래스: 이름은 실제 코드와 같아야 하므로 고칠 것이 없으면 diagram_draft 를 draw:true 로 다시 불러 바로 그리세요."
-};
 const COUNT = {
   usecase: g => `액터 ${g.actors.length}, 유스케이스 ${g.usecases.length}`, sequence: g => `참여자 ${g.participants.length}, 메시지 ${g.messages.length}`,
   activity: g => `노드 ${g.nodes.length}, 흐름 ${g.flows.length}`, class: g => `클래스 ${g.classes.length}, 관계 ${g.relations.length}`
@@ -154,16 +157,60 @@ const summary = r => [
   ...[["참고", r.notes], ["제외", r.excluded]].flatMap(([title, l]) => (l.length ? [`\n${title}:`, ...l.slice(0, 15).map(x => `- ${x}`), ...(l.length > 15 ? [`- 외 ${l.length - 15}건`] : [])] : []))
 ].join("\n");
 
-// 초안을 AI 에게 돌려줄 때의 문구. 무엇을 다듬어야 하는지 함께 알려 줍니다.
-function report(r) {
-  const types = [...new Set(r.spec.diagrams.map(g => g.type))];
-  return `다이어그램 정의의 초안입니다. 아직 그리지 않았습니다.\n${summary(r)}
-
-이름이 코드에 적힌 그대로이므로 아래처럼 다듬은 뒤, 정의 전체를 staruml_draw 에 넣어 그리세요. 남긴 항목의 id 와 source 는 바꾸지 않습니다. 뜻이 분명하지 않으면 project_trace 를 code:true 로 불러 코드를 읽고 정하세요.
-${types.map(t => `- ${GUIDE[t]}`).join("\n")}
-
-초안:
-${JSON.stringify(r.spec)}`;
+// ── 다듬기 ── 다이어그램마다 이름을 바꿀 수 있는 항목을 번호로 내놓습니다. 번호는 "다이어그램.항목" 입니다.
+function handles(spec) {
+  const out = new Map(), put = (id, kind, get, set) => out.set(id.toLowerCase(), { id, kind, get, set });
+  const name = (n, it, kind) => put(`${n}.${it.id}`, kind, () => it.name, v => { it.name = v; });
+  spec.diagrams.forEach((g, i) => {
+    const n = i + 1; put(`${n}.title`, "제목", () => g.name, v => { g.name = v; });
+    if (g.type === "usecase") { g.actors.forEach(x => name(n, x, "액터")); g.usecases.forEach(x => name(n, x, "유스케이스")); }
+    if (g.type === "activity") g.nodes.forEach(x => { if (x.kind === "action" || x.kind === "decision") name(n, x, x.kind === "action" ? "작업" : "분기"); });
+    if (g.type === "sequence") {
+      g.participants.filter(p => p.kind === "actor").forEach(x => name(n, x, "액터"));
+      g.messages.forEach((m, k) => { const id = `${n}.m${k + 1}`; if (m.branch) put(id, "조건", () => m.branch, v => { m.branch = v; }); if (m.loop) put(m.branch ? `${id}.loop` : id, "반복", () => m.loop, v => { m.loop = v; }); });
+    }
+  });
+  return out;
+}
+// labels: {"1.m7": "선결제 주문"}, remove: ["1.m9", "2.u3"]. 없는 번호는 무시하고 알려 줍니다.
+function refine(source, labels, remove) {
+  const spec = JSON.parse(JSON.stringify(source)), h = handles(spec), ignored = [];
+  if (typeof labels === "string") { try { labels = JSON.parse(labels); } catch { labels = {}; ignored.push("labels (JSON 형식이 아님)"); } }
+  const pairs = Array.isArray(labels) ? labels.filter(Boolean).map(l => [l.id, l.text || l.name]) : Object.entries(labels || {});
+  for (const [id, v] of pairs) { const t = h.get(String(id).trim().toLowerCase()); if (t && text(v)) t.set(cut(text(v).replace(/\s+/g, " "), 45)); else ignored.push(String(id)); }
+  const drop = new Set(list(remove).map(x => String(x).trim().toLowerCase()));
+  spec.diagrams.forEach((g, i) => {
+    const gone = it => { const k = `${i + 1}.${it.id}`.toLowerCase(); return drop.has(k) && drop.delete(k); };
+    if (g.type === "sequence") {
+      g.messages = g.messages.filter((m, k) => !drop.delete(`${i + 1}.m${k + 1}`));
+      const used = new Set(g.messages.flatMap(m => [m.from, m.to])); g.participants = g.participants.filter(p => used.has(p.id));
+    } else if (g.type === "usecase") {
+      g.usecases = g.usecases.filter(u => !gone(u)); const ids = new Set([...g.usecases, ...g.actors].map(x => x.id)); g.links = g.links.filter(l => ids.has(l.from) && ids.has(l.to));
+      g.actors = g.actors.filter(a => g.links.some(l => l.from === a.id || l.to === a.id));
+    } else if (g.type === "class") { g.classes = g.classes.filter(c => !gone(c)); const ids = new Set(g.classes.map(c => c.id)); g.relations = g.relations.filter(r => ids.has(r.from) && ids.has(r.to)); }
+  });
+  return { spec, ignored: [...ignored, ...drop] };
 }
 
-module.exports = { draft, report, summary, describe };
+const HOW = {
+  usecase: "유스케이스는 '주문을 취소한다' 같은 사용자 목표로, 액터는 역할 이름으로", sequence: "조건과 반복은 '선결제 주문'처럼 뜻이 통하는 말로(함수 이름은 바꿀 수 없음)",
+  activity: "작업은 '재고를 차감한다', 분기는 '선결제 주문인가?', 예외는 '예외: 주문 항목 없음'처럼", class: "클래스는 코드의 이름을 그대로 쓰므로 바꿀 것이 없음"
+};
+// 초안을 AI 에게 돌려줄 때의 문구. 정의(JSON) 대신 번호와 이름만 보여 줍니다.
+function report(r, id) {
+  const h = handles(r.spec), out = [`초안 ${id} 을 만들었습니다. 아직 그리지 않았습니다.`, summary(r), ""];
+  r.spec.diagrams.forEach((g, i) => {
+    const n = i + 1, who = new Map((g.participants || []).map(p => [p.id, p.name])); out.push(`[${n}] ${g.name}`);
+    if (g.type === "sequence") {
+      for (const t of h.values()) if (t.kind === "액터" && t.id.startsWith(`${n}.`)) out.push(`  ${t.id} 액터: ${t.get()}`);
+      g.messages.forEach((m, k) => out.push(`  ${n}.m${k + 1} ${who.get(m.from)} → ${who.get(m.to)}: ${m.type === "return" ? "응답 " : ""}${m.text}${m.branch ? ` | 조건: ${m.branch}` : ""}${m.loop ? ` | 반복${m.branch ? `(${n}.m${k + 1}.loop)` : ""}: ${m.loop}` : ""}`));
+    } else if (g.type === "class") out.push(`  ${g.classes.map(c => `${n}.${c.id} ${c.name}`).join(", ")}`);
+    else for (const t of h.values()) if (t.kind !== "제목" && t.id.startsWith(`${n}.`)) out.push(`  ${t.id} ${t.kind}: ${t.get()}`);
+  });
+  const sample = [...h.values()].find(t => t.kind !== "제목") || [...h.values()][0];
+  out.push("", `다음 단계: staruml_draw 를 draft_id="${id}" 로 부르면 StarUML 에 그려집니다. 이름이 코드 그대로인 항목은 labels 에 번호와 새 이름만 넣어 읽기 쉽게 바꾸세요. 예: labels={"${sample.id}": "새 이름"}`,
+    ...[...new Set(r.spec.diagrams.map(g => g.type))].map(t => `- ${HOW[t]}`), "- 필요 없는 항목은 remove 에 번호를 넣어 뺍니다. 예: remove=[\"1.m3\"]", "- .uml 파일을 직접 만들지 마세요. StarUML 에서 열리지 않거나 망가집니다.");
+  return out.join("\n");
+}
+
+module.exports = { draft, report, refine, summary, describe };

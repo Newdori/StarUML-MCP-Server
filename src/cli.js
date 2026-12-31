@@ -20,7 +20,7 @@ async function main(argv) {
   const opt = {}, pos = [];
   for (let i = 0; i < argv.length; i++) { const m = /^--(.+)$/.exec(argv[i]); if (!m) pos.push(argv[i]); else opt[m[1]] = ["new-project", "no-draw", "help"].includes(m[1]) ? true : argv[++i]; }
   const [cmd, target, extra] = pos, abs = p => (p === undefined ? undefined : path.resolve(p)), split = v => (v ? String(v).split(",").map(s => s.trim()).filter(Boolean) : undefined);
-  const show = r => { console.log(r.text); return r.ok ? 0 : 1; };
+  const show = r => { console.log(r.text); return r.ok && r.saved !== false ? 0 : 1; };
   if (!cmd || opt.help) { console.log(HELP); return cmd || opt.help ? 0 : 1; }
   if (cmd === "status") return show(await CALL.staruml_status({}));
   if (cmd === "scan" && target) return show(await CALL.project_scan({ project_root: abs(target), filter: extra }));
@@ -28,12 +28,13 @@ async function main(argv) {
   if (cmd === "draw" && target) {
     const spec = JSON.parse(fs.readFileSync(abs(target), "utf8"));
     if (spec.project_root) spec.project_root = path.resolve(path.dirname(abs(target)), spec.project_root); // 상대경로는 정의 파일 기준
-    return show(await CALL.staruml_draw({ ...spec, output_dir: abs(opt.out), save_as: abs(opt.save), new_project: opt["new-project"] }));
+    return show(await CALL.staruml_draw_custom({ ...spec, output_dir: abs(opt.out), save_as: abs(opt.save), new_project: opt["new-project"] }));
   }
   if (cmd === "draft" && target) {
     const a = { project_root: abs(target), types: split(opt.types) || ["usecase", "sequence"], detail: opt.detail, entries: split(opt.entries), classes: split(opt.classes), max_diagrams: opt.max, model: opt.model, output_dir: abs(opt.out), save_as: abs(opt.save), new_project: opt["new-project"] };
-    if (!opt["no-draw"]) return show(await CALL.diagram_draft({ ...a, draw: true }));
-    const r = draft(a); console.error(summary(r)); console.log(JSON.stringify(r.spec, null, 2)); return 0;
+    const r = draft(a); console.error(summary(r) + "\n");
+    if (!opt["no-draw"]) return show(await CALL.staruml_draw_custom({ ...r.spec, output_dir: a.output_dir, save_as: a.save_as, new_project: a.new_project }));
+    console.log(JSON.stringify(r.spec, null, 2)); return 0;
   }
   console.log(HELP); return 1;
 }

@@ -13,6 +13,4 @@ function client() {
     close: () => new Promise(r => { p.on("exit", r); p.stdin.end(); })
   };
 }
-// diagram_draft 의 답에서 정의를 꺼냅니다.
-const specOf = text => JSON.parse(text.slice(text.indexOf("\n초안:\n") + 5));
-module.exports = { fixture, client, specOf };
+module.exports = { fixture, client };

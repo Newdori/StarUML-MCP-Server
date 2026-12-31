@@ -1,0 +1,11 @@
+{
+  "description": "StarUML 파일(.uml)을 직접 쓰지 못하게 막고 플러그인의 도구로 그리게 합니다.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.js\"", "timeout": 10 }]
+      }
+    ]
+  }
+}

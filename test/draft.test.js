@@ -1,5 +1,5 @@
 "use strict";
-const test = require("node:test"), assert = require("node:assert"), { draft } = require("../src/draft"), { check } = require("../src/validate"), { arrange, crosses, hit, segments, textWidth, guardText, LABEL_H } = require("../src/layout"), { fixture } = require("./helpers");
+const test = require("node:test"), assert = require("node:assert"), { draft, refine, report } = require("../src/draft"), { check } = require("../src/validate"), { arrange, crosses, hit, segments, textWidth, guardText, LABEL_H } = require("../src/layout"), { fixture } = require("./helpers");
 const ALL = ["usecase", "sequence", "activity", "class"], DIRS = ["shop-java", "shop-express", "shop-kotlin", "api-python", "lib-c", "device-cpp", "desk-csharp"];
 const run = a => draft({ project_root: fixture("shop-java"), ...a });
 
@@ -51,4 +51,21 @@ test("그리기에 실패하면 무엇이 남았는지에 맞게 안내한다", 
   assert.match(headline({ ok: true, text: "" }), /그렸습니다/);
   assert.match(headline({ ok: false, text: "[성공] 시퀀스 - A\n[실패] 클래스" }), /일부만.*중복/);
   assert.match(headline({ ok: false, text: "[중단] StarUML에 저장하지 않은 변경이 있어 새 프로젝트를 열지 않았습니다." }), /그대로/);
+});
+test("저장이 막혔을 때와 StarUML 에 연결되지 않을 때를 구분한다", () => {
+  const { headline, unsaved, NO_COM } = require("../src/staruml"), r = { ok: true, text: "[성공] A\n[저장 실패] C:\\a.uml : 액세스가 거부되었습니다" };
+  assert.ok(unsaved(r)); assert.match(headline(r), /그렸지만 파일로 저장하지 못했습니다/); assert.ok(!unsaved({ ok: true, text: "[저장] C:\\a.uml" }));
+  assert.match("[중단] 자동화 서버는 개체를 작성할 수 없습니다. (0x800a01ad)", NO_COM); assert.doesNotMatch("[성공] A\n[실패] B : 오류 (0x800a01ad)", NO_COM); // 그린 뒤의 오류로 다시 그리면 안 됨
+});
+test("다듬기: 번호로 이름을 바꾸고 빼도 검사를 통과한다", () => {
+  const s = run({ types: ALL, entries: ["POST /orders"] }).spec, before = JSON.stringify(s), n = t => s.diagrams.findIndex(g => g.type === t) + 1, seq = s.diagrams[n("sequence") - 1], k = seq.messages.findIndex(m => m.branch) + 1, act = s.diagrams[n("activity") - 1].nodes.find(x => x.kind === "decision"), cls = s.diagrams[n("class") - 1].classes.find(c => c.name === "PaymentClient");
+  const r = refine(s, { [`${n("sequence")}.M${k}`]: "선결제 주문", [`${n("activity")}.${act.id}`]: "주문 항목이 비었는가?", [`${n("usecase")}.title`]: "주문 유스케이스", "9.m1": "없음" }, [`${n("class")}.${cls.id}`, `${n("sequence")}.m999`]), g = i => r.spec.diagrams[n(i) - 1];
+  assert.equal(g("sequence").messages[k - 1].branch, "선결제 주문"); assert.equal(g("activity").nodes.find(x => x.id === act.id).name, "주문 항목이 비었는가?"); assert.equal(g("usecase").name, "주문 유스케이스");
+  assert.ok(!g("class").classes.some(c => c.name === "PaymentClient")); assert.ok(g("class").relations.every(x => x.from !== cls.id && x.to !== cls.id)); assert.deepEqual(r.ignored, ["9.m1", `${n("sequence")}.m999`]);
+  assert.deepEqual(check(r.spec).errors, []); assert.equal(JSON.stringify(s), before, "원래 초안은 그대로여야 다시 다듬을 수 있음");
+});
+test("다듬기: 여러 형식의 labels 와 안내에 나온 번호를 모두 받아들인다", () => {
+  const s = run({ types: ALL, entries: ["POST /orders"] }).spec, ids = [...report({ spec: s, notes: [], excluded: [] }, "D1").matchAll(/^ {2}(\d+\.\S+) (?:액터|유스케이스|작업|분기): /gm)].map(m => m[1]); assert.ok(ids.length > 5);
+  for (const labels of [Object.fromEntries(ids.map(i => [i, "새 이름"])), JSON.stringify(Object.fromEntries(ids.map(i => [i, "새 이름"]))), ids.map(id => ({ id, text: "새 이름" }))]) assert.deepEqual(refine(s, labels).ignored, []);
+  assert.deepEqual(refine(s, "그냥 글").ignored, ["labels (JSON 형식이 아님)"]); assert.deepEqual(refine(s, undefined, undefined).spec, s);
 });

@@ -46,7 +46,7 @@ const DIAGRAM = obj({
 
 const SPEC = obj({
   project_root: ROOT, model: str("StarUML에 만들 모델 이름"), diagrams: list(DIAGRAM),
-  save_as: str("선택. 저장할 새 .uml 파일의 Windows 절대경로. 기존 파일은 덮어쓰지 않음"),
+  save_as: str("선택. StarUML 이 저장할 새 .uml 파일의 Windows 절대경로. 새 프로젝트에 그려 저장함. 기존 파일은 덮어쓰지 않음"),
   output_dir: str("선택. PNG 이미지와 다이어그램 정의(JSON)를 저장할 폴더의 Windows 절대경로"),
   new_project: bool("true면 새 StarUML 프로젝트에 그림. 저장하지 않은 변경이 있으면 중단")
 }, ["project_root", "model", "diagrams"]);

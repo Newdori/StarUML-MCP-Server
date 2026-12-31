@@ -1,21 +1,39 @@
 "use strict";
-const test = require("node:test"), assert = require("node:assert"), fs = require("fs"), path = require("path"), { fixture, client, specOf } = require("./helpers"), { TOOLS, CALL } = require("../src/server");
+const test = require("node:test"), assert = require("node:assert"), fs = require("fs"), path = require("path"), os = require("os"), { fixture, client } = require("./helpers"), { TOOLS, CALL } = require("../src/server"), { draft } = require("../src/draft");
 const ROOT = path.join(__dirname, "..");
 
 test("MCP 규약: 초기화, 도구 목록, 오류", async () => {
   const c = client(), i = (await c.send("initialize", { protocolVersion: "2025-03-26" })).result; assert.equal(i.protocolVersion, "2025-03-26"); assert.match(i.instructions, /diagram_draft/);
   assert.equal((await c.send("initialize", { protocolVersion: "1999-01-01" })).result.protocolVersion, "2025-06-18"); c.notify("notifications/initialized"); c.notify("notifications/cancelled");
-  const t = (await c.send("tools/list")).result.tools; assert.deepEqual(t.map(x => x.name), ["project_scan", "project_trace", "project_classes", "diagram_draft", "staruml_validate", "staruml_draw", "staruml_export", "staruml_status"]); t.forEach(x => assert.equal(x.inputSchema.type, "object")); assert.deepEqual(Object.keys(TOOLS).sort(), Object.keys(CALL).sort());
+  const t = (await c.send("tools/list")).result.tools; assert.deepEqual(t.map(x => x.name), ["project_scan", "project_trace", "project_classes", "diagram_draft", "staruml_draw", "staruml_draw_custom", "staruml_export", "staruml_status"]); t.forEach(x => assert.equal(x.inputSchema.type, "object")); assert.deepEqual(Object.keys(TOOLS).sort(), Object.keys(CALL).sort());
   assert.equal((await c.send("nope")).error.code, -32601); assert.equal((await c.tool("constructor")).error.code, -32602); assert.equal((await c.tool("project_scan", { project_root: "x" })).isError, true); assert.equal(await c.close(), 0);
 });
 test("분석 도구", async () => {
   const c = client(), root = fixture("shop-java"); assert.match((await c.tool("project_scan", { project_root: root })).text, /E1 \[http\] POST \/orders/); assert.match((await c.tool("project_trace", { project_root: root, entry: "E1", code: true })).text, /PaymentClient\.pay.*\n[^]*26: /); assert.match((await c.tool("project_classes", { project_root: root, filter: "Service" })).text, /realization→ OrderService/);
-  assert.match((await c.tool("staruml_validate", { project_root: root, model: "m", diagrams: JSON.stringify([{ type: "sequence", name: "s", participants: [{ id: "a", name: "A" }], messages: [{ from: "a", to: "a", type: "call", text: "zzz", source: "x.java:1" }] }]) })).text, /파일이 없습니다/); await c.close();
+  assert.match((await c.tool("staruml_draw_custom", { project_root: root, model: "m", diagrams: JSON.stringify([{ type: "sequence", name: "s", participants: [{ id: "a", name: "A" }], messages: [{ from: "a", to: "a", type: "call", text: "zzz", source: "x.java:1" }] }]) })).text, /파일이 없습니다/); await c.close();
 });
-test("초안을 받아 이름을 다듬고, 지어낸 이름은 걸러짐", async () => {
-  const c = client(), r = await c.tool("diagram_draft", { project_root: fixture("shop-java"), types: ["sequence", "activity"], entries: ["E1"] }), s = specOf(r.text); assert.match(r.text, /아직 그리지 않았습니다/); assert.match(r.text, /staruml_draw/);
-  const pay = s.diagrams[0].messages.find(m => m.text === "pay"); pay.branch = "선결제 주문"; s.diagrams[1].nodes.find(n => n.kind === "decision").name = "주문 항목이 비었는가?"; assert.match((await c.tool("staruml_validate", s)).text, /통과/);
-  pay.text = "payAll"; const bad = await c.tool("staruml_draw", s); assert.equal(bad.isError, true); assert.match(bad.text, /그리지 않았습니다[^]*'payAll'/); await c.close();
+test("초안은 번호와 이름만 보여 주고, 정의(JSON)는 보내지 않음", async () => {
+  const c = client(), r = await c.tool("diagram_draft", { project_root: fixture("shop-java"), types: "sequence, activity", entries: "E1" }); // 배열 대신 문자열을 보내는 모델 대응
+  assert.match(r.text, /초안 D1 .*아직 그리지 않았습니다/); assert.match(r.text, /1\.m\d+ .*pay.*\| 조건: /); assert.match(r.text, /draft_id="D1"/); assert.doesNotMatch(r.text, /"participants"|"source"/); assert.ok(r.text.length < 4000, `${r.text.length}자`);
+  assert.match((await c.tool("staruml_draw", { draft_id: "D9" })).text, /초안 D9 이 없습니다/); await c.close();
+});
+test("지어낸 이름은 그리기 전에 걸러짐", async () => {
+  const s = draft({ project_root: fixture("shop-java"), types: ["sequence"], entries: ["E1"] }).spec; s.diagrams[0].messages.find(m => m.text === "pay").text = "payAll";
+  const c = client(), bad = await c.tool("staruml_draw_custom", s); assert.equal(bad.isError, true); assert.match(bad.text, /그리지 않았습니다[^]*'payAll'/); await c.close();
+});
+test("저장해 둔 정의로 다시 그리기: 없는 파일, 깨진 파일, 소스와 다른 정의는 그리지 않음", async () => {
+  const c = client(), dir = fs.mkdtempSync(path.join(os.tmpdir(), "staruml5-test-")), f = path.join(dir, "정의.json"), call = definition => c.tool("staruml_draw", { definition });
+  assert.match((await call(path.join(dir, "없음.json"))).text, /definition 파일이 없습니다/);
+  fs.writeFileSync(f, "{"); assert.match((await call(f)).text, /읽지 못했습니다/);
+  const s = draft({ project_root: fixture("shop-java"), types: ["sequence"], entries: ["E1"] }).spec; s.diagrams[0].messages.find(m => m.text === "pay").text = "payAll"; fs.writeFileSync(f, JSON.stringify(s)); assert.match((await call(f)).text, /그리지 않았습니다[^]*'payAll'/);
+  fs.rmSync(dir, { recursive: true }); await c.close();
+});
+test(".uml 직접 쓰기만 막음", () => {
+  const { spawnSync } = require("child_process"), hook = require("../hooks/hooks.json").hooks.PreToolUse[0], file = /\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)/.exec(hook.hooks[0].command)[1];
+  const run = input => spawnSync(process.execPath, [path.join(ROOT, file)], { input: typeof input === "string" ? input : JSON.stringify({ tool_name: "Write", tool_input: input }), encoding: "utf8" }), denied = i => { const r = run(i); assert.equal(r.status, 0); return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision === "deny" : false; };
+  assert.ok(["Write", "Edit"].every(t => new RegExp(`^(${hook.matcher})$`).test(t)));
+  assert.equal(denied({ file_path: "C:\\work\\주문.uml", content: "<?xml version=\"1.0\"?><XPD:PROJECT>" }), true); assert.equal(denied({ file_path: "C:\\work\\A.UML", old_string: "a", new_string: "b" }), true);
+  assert.equal(denied({ file_path: "docs/a.uml", content: "@startuml\nA -> B\n@enduml" }), false); assert.equal(denied({ file_path: "docs/a.md", content: "a.uml" }), false); assert.equal(denied("깨진 입력"), false);
 });
 test("네트워크에 접속하지 않고 설정도 받지 않음", () => {
   const files = fs.readdirSync(path.join(ROOT, "src"), { recursive: true }).filter(f => f.endsWith(".js")); assert.ok(files.length > 8);
