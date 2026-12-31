@@ -1,0 +1,14 @@
+{
+  "name": "staruml5",
+  "version": "3.0.0",
+  "description": "Claude가 프로젝트 소스를 분석해 StarUML 5.0.2에 유스케이스·시퀀스·활동·클래스 다이어그램을 그립니다. 설정할 것이 없습니다. (Windows, Node.js 18 이상)",
+  "license": "MIT",
+  "repository": "https://github.com/Newdori/StarUML-MCP-Server",
+  "keywords": ["uml", "staruml", "diagram"],
+  "mcpServers": {
+    "staruml5": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/src/server.js"]
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "staruml5-tools",
+  "description": "StarUML 5.0.2 연동 도구",
+  "owner": { "name": "staruml5-tools" },
+  "plugins": [
+    {
+      "name": "staruml5",
+      "source": "./",
+      "description": "Claude가 소스를 분석해 StarUML 5.0.2에 UML 다이어그램을 그리게 해 주는 MCP 서버"
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+"use strict";
+const test = require("node:test"), assert = require("node:assert"), { check } = require("../src/validate"), { fixture } = require("./helpers");
+const base = d => ({ project_root: fixture("shop-java"), model: "m", diagrams: [d] }), J = "src/main/java/com/shop/order/";
+const err = d => check(base(d)).errors.join("\n");
+const seq = m => ({ type: "sequence", name: "s", participants: [{ id: "a", name: "A" }, { id: "b", name: "B" }], messages: [{ from: "a", to: "b", type: "call", ...m }] });
+
+test("시퀀스 근거 검사", () => {
+  assert.equal(err(seq({ text: "createOrder", source: J + "OrderController.java:19" })), "");
+  assert.match(err(seq({ text: "makeOrder", source: J + "OrderController.java:19" })), /없는 이름/);
+  assert.match(err(seq({ text: "createOrder", source: J + "OrderController.java:5" })), /19번 줄에 있습니다|근처에/);
+  assert.match(err(seq({ text: "createOrder", source: "../../../package.json:1" })), /프로젝트 안에 파일이 없습니다/);
+  assert.match(err(seq({ text: "createOrder" })), /source/);
+  assert.deepEqual(check(base(seq({ text: "x", assumed: true }))).assumed, ["s 메시지 1"]);
+});
+test("활동 구조 검사", () => {
+  const n = (id, kind) => ({ id, kind, name: id, assumed: true }), a = (nodes, flows) => err({ type: "activity", name: "a", nodes, flows });
+  assert.equal(a([n("s", "start"), n("x", "action"), n("e", "end")], [{ from: "s", to: "x" }, { from: "x", to: "e" }]), "");
+  assert.match(a([n("s", "start"), n("x", "action"), n("e", "end")], [{ from: "s", to: "e" }]), /갈 수 없는/);
+  assert.match(a([n("s", "start"), n("d", "decision"), n("e", "end")], [{ from: "s", to: "d" }, { from: "d", to: "e" }]), /2개 이상/);
+  assert.match(a([n("x", "action")], [{ from: "x", to: "x" }]), /start 노드/);
+});
+test("클래스 구성원과 관계 검사", () => {
+  const c = (over, rel) => err({ type: "class", name: "c", classes: [{ id: "1", name: "OrderServiceImpl", source: J + "OrderServiceImpl.java:4", ...over }, { id: "2", name: "OrderService", kind: "interface", source: J + "OrderService.java:3" }], relations: rel || [] });
+  assert.equal(c({ operations: [{ name: "createOrder" }] }, [{ type: "realization", from: "1", to: "2", source: J + "OrderServiceImpl.java:4" }]), "");
+  assert.match(c({ operations: [{ name: "shipOrder" }] }), /shipOrder/); assert.match(c({}, [{ type: "knows", from: "1", to: "2" }]), /type 은/);
+});
+test("유스케이스와 저장 경로 검사", () => {
+  const u = links => err({ type: "usecase", name: "u", actors: [{ id: "a", name: "고객" }], usecases: [{ id: "u", name: "주문한다", assumed: true }], links });
+  assert.equal(u([{ type: "association", from: "a", to: "u", assumed: true }]), ""); assert.match(u([{ type: "include", from: "a", to: "u", assumed: true }]), /이을 수 없는/);
+  assert.match(check({ ...base(seq({ text: "x", assumed: true })), save_as: "a.uml" }).errors.join(), /절대경로/); assert.match(check({}).errors.join(), /project_root/);
+});
+test("가상 환경 경로는 Windows 경로로 적으라고 안내", { skip: process.platform !== "win32" }, async () => {
+  const { isFullPath } = require("../src/paths"), { CALL } = require("../src/server");
+  assert.deepEqual(["C:\\a", "c:/a", "\\\\server\\a", "/sessions/x/mnt/a", "/c/a", "a\\b", "C:", undefined].map(isFullPath), [true, true, true, false, false, false, false, false]);
+  await assert.rejects(async () => CALL.project_scan({ project_root: "/sessions/x/mnt/a" }), /Windows 경로/);
+  assert.match((await CALL.staruml_export({ output_dir: "/sessions/x" })).text, /Windows 경로/);
+});
