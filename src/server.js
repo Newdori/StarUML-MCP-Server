@@ -6,20 +6,23 @@ const fs = require("fs"), path = require("path"), readline = require("readline")
 const staruml = require("./staruml"), { isFullPath, HINT } = require("./paths");
 const { open } = require("./analyzer/project"), flow = require("./analyzer/flow"), classModel = require("./analyzer/model");
 const { SPEC, ROOT, TYPES, str, bool, obj, list } = require("./schema");
-const { build, pather } = require("./frames");
-const { check } = require("./validate"), { draft, report, refine, summary, describe } = require("./draft");
+const { build, pather } = require("./frames"), { settle } = require("./tidy");
+const { check } = require("./validate"), { DEEP, draft, report, refine, summary, describe } = require("./draft");
 const VERSION = require("../package.json").version, PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const TOOLS = {
   project_scan: { description: "1단계. 프로젝트의 진입점(HTTP, 화면 이벤트, 스케줄, 메시지, main 등)을 찾아 번호와 위치를 보여줍니다. 유스케이스·시퀀스·활동 다이어그램을 그릴 때 먼저 호출해 사용자의 요청에 맞는 기능을 고르세요.", inputSchema: obj({ project_root: ROOT, filter: str("이름이나 경로에 이 글자가 든 것만") }, ["project_root"]) },
-  project_trace: { description: "진입점 하나를 따라가 호출 순서, 분기 흐름, 관련 코드를 줄 번호와 함께 보여줍니다. 초안의 이름을 다듬거나 직접 설계할 때 근거로 쓰세요.", inputSchema: obj({ project_root: ROOT, entry: str("project_scan 의 번호(E1)나 이름"), code: bool("관련 함수 원문도 포함(기본 false)") }, ["project_root", "entry"]) },
+  project_trace: { description: "진입점 하나를 따라가 호출 순서, 분기 흐름, 관련 코드를 줄 번호와 함께 보여줍니다. 초안의 이름을 다듬거나 직접 설계할 때 근거로 쓰세요.", inputSchema: obj({ project_root: ROOT, entry: str("project_scan 의 번호(E1)나 이름. 목록에 없는 함수의 이름도 됨"), code: bool("관련 함수 원문도 포함(기본 false)"), full: bool("호출을 끝까지 따라감(기본 false). '생략했습니다' 가 나왔을 때나 빠짐없이 그려야 할 때") }, ["project_root", "entry"]) },
   project_classes: { description: "클래스와 모듈의 속성, 메서드, 관계를 줄 번호와 함께 보여줍니다. 주석이 있으면 파일의 책임, 함수의 설명, 함수 묶음의 제목([…])도 나옵니다. 클래스 다이어그램에 넣을 클래스를 고르거나 함수를 기능별로 묶을 때 쓰세요.", inputSchema: obj({ project_root: ROOT, filter: str("이름이나 경로에 이 글자가 든 것만") }, ["project_root"]) },
   diagram_draft: {
     description: "2단계. 소스를 분석해 다이어그램 초안을 만들고 초안 번호(D1)와 항목 번호를 돌려줍니다. 유스케이스(usecase), 시퀀스(sequence), 활동(activity), 클래스(class, 개략/상세)를 지원합니다. 이어서 staruml_draw 를 부르세요.",
     inputSchema: obj({
       project_root: ROOT, types: list({ type: "string", enum: TYPES }, "그릴 종류"),
-      entries: list({ type: "string" }, "대상 진입점. project_scan 의 번호(E1)나 'POST /orders' 같은 이름. 생략하면 프로젝트 전체"),
+      entries: list({ type: "string" }, "대상 진입점. project_scan 의 번호(E1)나 'POST /orders' 같은 이름. 목록에 없는 함수의 이름도 됨. 생략하면 프로젝트 전체"),
       classes: list({ type: "string" }, "class 전용. 그릴 클래스 이름(최대 20개). 생략하면 관계가 많은 것부터 고름"),
+      blocks: list(obj({ name: str("블록 이름. 사용자가 정해 준 이름이 있으면 그대로"), items: list({ type: "string" }, "이 블록에 넣을 함수, 클래스, 파일, 폴더 이름. 예: [\"createOrder\", \"StockService\", \"com/shop/pay\"]. 함수 이름이 파일보다, 파일이 폴더보다 먼저 적용됨"), role: str("선택. 맡은 책임") }, ["name", "items"]), "sequence 전용. 선택. 참여자로 쓸 기능 블록(왼쪽부터). 주면 블록 안의 호출은 빼고 블록 사이의 호출을 끝까지 따라가 한 장에 담음. entries 가 여럿이어도 한 장에 차례로 담음"),
+      skip: list({ type: "string" }, "sequence 전용. 선택. 그리지 않을 함수, 클래스, 파일, 폴더 이름. 로그, 시각 읽기, 메모리 지우기처럼 흐름과 상관없는 부수적인 호출에 씀. 그 안에서 부르는 호출도 함께 빠짐"),
+      all_checks: bool("sequence 전용. 오류 검사만 하는 조건도 모두 상자로 그림(기본 false)"),
       detail: str("class 전용. overview=개략(이름과 관계만), full=상세(기본), both=둘 다", { enum: ["overview", "full", "both"] }),
       model: str("StarUML 에 만들 모델 이름"), max_diagrams: { type: "integer", description: "시퀀스·활동을 종류별로 최대 몇 장 만들지(기본 3, 최대 10)" }
     }, ["project_root", "types"])
@@ -61,16 +64,16 @@ const CALL = {
     return { ok: true, text: `파일 ${p.files.size}개 (${Object.entries(langs).map(([k, v]) => `${k} ${v}`).join(", ") || "지원 언어 없음"}), 클래스 ${p.classes.size}개, 진입점 ${p.entries.length}개${p.truncated ? "\n[안내] 파일이 많아 5000개까지만 읽었습니다." : ""}${p.failed.length ? `\n[안내] 읽지 못한 파일 ${p.failed.length}개` : ""}\n\n${clip(hit.map(e => `${describe(e)} | ${e.source}`), 120)}` };
   },
   async project_trace(a) {
-    const p = open(a.project_root), k = String(a.entry || "").toLowerCase(), e = p.entries.find(x => x.id.toLowerCase() === k || x.label.toLowerCase() === k) || p.entries.find(x => x.fn.name.toLowerCase() === k);
+    const p = open(a.project_root), k = String(a.entry || "").toLowerCase(), e = p.entries.find(x => x.id.toLowerCase() === k || x.label.toLowerCase() === k) || p.entries.find(x => x.fn.name.toLowerCase() === k) || p.startAt(k);
     if (!e) return { ok: false, text: `진입점을 찾지 못했습니다: ${a.entry}. project_scan 으로 번호를 확인하세요.` };
-    const t = p.trace(e), o = flow.outline(p, e.fn);
+    const t = p.trace(e, a.full ? DEEP : {}), o = flow.outline(p, e.fn);
     // 조건과 반복은 메시지마다 따로 적지 않고, frames 에 적을 상자 모양 그대로 보여 줍니다.
-    const boxes = build(t.steps.map(pather())), steps = t.steps.flatMap((s, i) => {
+    const boxes = build(settle(t.steps.map(pather())).paths), steps = t.steps.flatMap((s, i) => {
       const n = i + 1, open = boxes.filter(f => f.operands.some(o => o.first <= n && n <= o.last)), pad = k => "│ ".repeat(k);
       const head = open.flatMap((f, k) => f.operands.flatMap((o, j) => (o.first === n ? [`${pad(k)}${j ? "├" : `┌ ${f.type}`} [${o.guard}]`] : [])));
       return [...head, `${pad(open.length)}${"  ".repeat(s.level)}${s.id} ${s.fromName} → ${s.toName}.${s.method}(${s.args}) | ${s.source}${s.ret ? ` | 반환 ${s.ret} ${s.retSource}` : ""}${s.doc ? ` | ${s.doc}` : ""}`];
     });
-    return { ok: true, text: [`${describe(e)} | ${e.source}`, "", `호출 순서${boxes.length ? " (┌ 는 조건·반복 상자의 시작, ├ 는 같은 상자의 다음 갈래)" : ""}:`, ...steps, "", "분기 흐름:", ...flow.print(o.tree, 1), ...(t.notes.length ? ["", ...t.notes] : []), ...(t.truncated ? ["", "더 깊은 호출은 생략했습니다."] : []), ...(a.code ? ["", "코드:", ...t.methods.slice(0, 12).map(m => `// ${m.fn.file}\n${p.source(m.fn).join("\n")}`)] : [])].join("\n") };
+    return { ok: true, text: [`${describe(e)} | ${e.source}`, "", `호출 순서${boxes.length ? " (┌ 는 조건·반복 상자의 시작, ├ 는 같은 상자의 다음 갈래)" : ""}:`, ...steps, "", "분기 흐름:", ...flow.print(o.tree, 1), ...(t.notes.length ? ["", ...t.notes] : []), ...(t.truncated ? ["", `더 깊은 호출은 생략했습니다.${a.full ? "" : " 끝까지 보려면 full:true 로 다시 부르세요."}`] : []), ...(a.code ? ["", "코드:", ...t.methods.slice(0, 12).map(m => `// ${m.fn.file}\n${p.source(m.fn).join("\n")}`)] : [])].join("\n") };
   },
   async project_classes(a) {
     const m = classModel.build(open(a.project_root)), hit = m.items.filter(i => match(a.filter, `${i.name} ${i.file}`)), ids = new Set(hit.map(i => i.id));

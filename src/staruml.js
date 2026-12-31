@@ -2,7 +2,7 @@
 // StarUML 5.0.2 연결. 엔진을 cscript 로 실행하고 이미지를 PNG 로 바꿉니다.
 const fs = require("fs"), os = require("os"), path = require("path"), zlib = require("zlib");
 const { execFile } = require("child_process");
-const { arrange } = require("./layout"), { skeleton } = require("./frames"), { convert, needs } = require("./convert");
+const { arrange } = require("./layout"), { skeleton } = require("./frames"), { convert, needs } = require("./convert"), { pages, PAGE } = require("./pages");
 
 const ENGINE = path.join(__dirname, "engine", "staruml5_draw.js");
 const WINDIR = process.env.SystemRoot || "C:\\Windows";
@@ -83,7 +83,8 @@ function headline(r) {
 
 function draw(a, { imageDir } = {}) {
   return exclusive(() => withTemp(async dir => {
-    const diagrams = a.diagrams.map((x, i) => {
+    const sheets = a.diagrams.map(pages), told = sheets.filter(l => l.length > 1).map(l => `[안내] StarUML 화면(${PAGE}x${PAGE})에 다 들어가지 않아 ${l.length}장으로 나눴습니다: ${l.map(g => g.name).join(", ")}`);
+    const diagrams = sheets.flat().map((x, i) => {
       const g = { ...arrange(x), ...(imageDir ? { image: path.join(dir, `${i}.bmp`) } : {}) };
       if (g.type === "sequence" && (g.frames.length || g.outline)) { g.skeleton = path.join(dir, `${i}.mfg`); fs.writeFileSync(g.skeleton, skeleton(g), "utf8"); }
       return g;
@@ -97,6 +98,7 @@ function draw(a, { imageDir } = {}) {
       const q = await run({ action: "swap", model: ids.get("model"), fresh: ids.get("fresh") === "1", ...save, ...more, diagrams: diagrams.flatMap((g, i) => (ids.has(`${i}.d.`) ? [{ guid: ids.get(`${i}.d.`), name: g.name, image: g.image }] : [])) }, dir);
       r = { ok: r.ok && q.ok, text: [r.text, q.text].filter(Boolean).join("\n") };
     }
+    if (told.length) r = { ...r, text: [r.text, ...told].join("\n") };
     return imageDir ? { ...r, ...collectImages(r.text, imageDir) } : { ...r, images: [] };
   }));
 }

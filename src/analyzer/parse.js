@@ -165,6 +165,12 @@ function sectionOf(src, from, to) {
   if (k < 0 || s.slice(m[k].index + m[k][0].length, m[k + 1].index).trim() || /[@\\](file|brief)\b/.test(m[k][0])) return "";
   const text = m[k][0].split("\n").map(l => l.replace(/^[\s/*!=#-]+|[\s*/=#-]+$/g, "")).filter(Boolean); return text.length === 1 ? clean(text[0]).slice(0, 80) : "";
 }
+// 헤더의 함수 원형 바로 위에 적은 설명. 이름 → 설명
+function headerDocs(src) {
+  const out = new Map();
+  for (const m of src.matchAll(/(\/\*(?:(?!\*\/)[^])*\*\/|(?:^[ \t]*\/\/[^\n]*\n)+)[ \t]*\r?\n?((?:[\w*]+[ \t\r\n*]+){1,8})(\w+)\s*\([^;{}]{0,600}\)[^;{}()]{0,80};/gm)) { const d = firstLine(m[1]); if (d && !/^\s*(typedef|return)\b/.test(m[2]) && !out.has(m[3])) out.set(m[3], d); }
+  return out;
+}
 function firstLine(comment) {
   const brief = /[@\\]brief\s+([^\n]+)/.exec(comment); if (brief) return clean(brief[1].replace(/\*\/\s*$/, "")).slice(0, 120); // Doxygen
   const text = comment.replace(/<\/?[a-zA-Z][^>]*>/g, " ").split("\n").map(l => l.replace(/^[\s/*!]+|[\s*/]+$/g, "")).filter(l => l && !/^[@\\]/.test(l) && !/^[-=]+$/.test(l));
@@ -367,4 +373,4 @@ function parseFile(src, file, { cppHeaders = false } = {}) {
   return { file, lang, mod, src, masked, lineAt, doc: fileDoc(src), ...r };
 }
 
-module.exports = { parseFile, langOf, stripGenerics, KEYWORDS, clean };
+module.exports = { parseFile, headerDocs, langOf, stripGenerics, KEYWORDS, clean };

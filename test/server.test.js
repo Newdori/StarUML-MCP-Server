@@ -52,7 +52,8 @@ test("project_trace 는 갈래를 상자로 묶어 보여 준다", async () => {
 test("스킬: seq-diagram 은 부를 때만 쓰이고, 문서의 예시는 검사를 통과한다", () => {
   const { check } = require("../src/validate"), read = n => fs.readFileSync(path.join(ROOT, "skills", n, "SKILL.md"), "utf8").replace(/\r\n/g, "\n"), head = s => /^---\n([^]*?)\n---\n/.exec(s)[1];
   const seq = read("seq-diagram"), base = read("staruml-diagram"); assert.match(head(seq), /^name: seq-diagram$/m); assert.match(head(seq), /^disable-model-invocation: true$/m); assert.doesNotMatch(head(base), /disable-model-invocation/);
-  const spec = JSON.parse(/```json\n([^]*?)\n```/.exec(seq)[1]), r = check({ ...spec, project_root: fixture("shop-java") }); assert.deepEqual(r.errors, []); assert.deepEqual(r.warnings, []); assert.equal(r.assumed.length, 1); assert.equal(r.traced.length, 3);
+  const [plan, spec] = [...seq.matchAll(/```json\n([^]*?)\n```/g)].map(m => JSON.parse(m[1])), made = draft({ ...plan, project_root: fixture("shop-java") }), r = check({ ...spec, project_root: fixture("shop-java") }); assert.deepEqual(r.errors, []); assert.deepEqual(r.warnings, []); assert.equal(r.assumed.length, 1); assert.equal(r.traced.length, 3);
+  assert.equal(made.spec.diagrams.length, 1); assert.deepEqual(made.spec.diagrams[0].participants.slice(1, 4).map(p => p.name), plan.blocks.map(b => b.name)); assert.doesNotMatch(made.notes.join(), /찾지 못한/); assert.match(seq, /무조건 시퀀스 다이어그램 한 장/);
   assert.equal(JSON.parse(`{${/```json\n("frames"[^]*?)\n```/.exec(base)[1]}}`).frames[0].operands.length, 3);
   assert.equal(require("../package.json").version, require("../.claude-plugin/plugin.json").version);
 });

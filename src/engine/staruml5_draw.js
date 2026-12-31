@@ -186,6 +186,7 @@ function drawSequence(f, model, g) {
       note(s, m);
       if (m.caption && m.caption !== m.text) { attempt("근거 기록", function () { s.Documentation = "메서드: " + m.text + "\r\n" + s.Documentation; }); }
       if (m.args && !m.caption) { s.Arguments = m.args; }
+      if (m.allArgs) { attempt("근거 기록", function () { s.Documentation = "인자: " + m.allArgs + "\r\n" + s.Documentation; }); }
       if (!framed && m.when) { s.Branch = m.when; }
       if (!framed && m.each) { s.Iteration = m.each; }
       if (m.type === "async") { attempt("비동기 표시", function () { s.Action.IsAsynchronous = true; }); }
@@ -212,7 +213,7 @@ function drawSequence(f, model, g) {
         if (last === -1 && n.from === m.from) { last = j - 1; }
       }
       if (last === -1) { last = g.messages.length - 1; }
-      if (!closed && last > i) { end = Math.max(end, Y[last] + (g.messages[last].from === g.messages[last].to ? 52 : 10)); }
+      if (!closed && last > i) { end = Math.max(end, Y[last] + (g.messages[last].from === g.messages[last].to ? 51 : g.messages[last].type === "return" ? 9 : 31)); }
     }
     (function (view, h, no) {
       attempt("활성 막대 " + no, function () { view.Activation.Height = h; });

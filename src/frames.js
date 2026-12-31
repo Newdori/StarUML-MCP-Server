@@ -25,7 +25,7 @@ const span = f => [f.operands[0].first, f.operands.at(-1).last];
 // 호출 단계(project.trace 의 steps)를 감싸는 조건과 반복. 안쪽 호출은 바깥 호출의 것을 물려받습니다.
 function pather(fit = x => x) {
   const seen = new Map();
-  return function pathOf(s) { if (!seen.has(s)) { const id = s.parent ? s.parent.id : ""; seen.set(s, [...(s.parent ? pathOf(s.parent) : []), ...s.guards.map(k => ({ kind: k.kind, text: fit(k.text), other: k.other, key: `${id}:${k.chain}`, op: `${id}:${k.at}` }))]); } return seen.get(s); };
+  return function pathOf(s) { if (!seen.has(s)) { const id = s.parent ? s.parent.id : ""; seen.set(s, [...(s.parent ? pathOf(s.parent) : []), ...s.guards.map(k => ({ kind: k.kind, text: fit(k.text), raw: k.raw || k.text, py: k.py, prior: (k.prior || []).map(p => ({ ...p, op: `${id}:${p.at}` })), other: k.other, key: `${id}:${k.chain}`, op: `${id}:${k.at}` }))]); } return seen.get(s); };
 }
 // 바깥 상자가 먼저 오도록 정리합니다. 범위가 같으면 먼저 적은 것이 바깥입니다.
 const outerFirst = list => list.map((f, i) => ({ f, i, s: span(f) })).sort((a, b) => a.s[0] - b.s[0] || b.s[1] - a.s[1] || a.i - b.i).map(x => x.f);
@@ -132,4 +132,4 @@ function skeleton(g) {
     "</XPD:BODY>", "</XPD:MODELFRAGMENT>", ""].join("\r\n");
 }
 
-module.exports = { build, pather, infer, unclear, dropped, framesOf, renumber, skeleton, span, xml: { guid, attr, ref, obj, box, label } };
+module.exports = { build, reaches, pather, infer, unclear, dropped, framesOf, renumber, skeleton, span, xml: { guid, attr, ref, obj, box, label } };

@@ -368,8 +368,17 @@ function usecase(g) {
 }
 
 const STEREO = { create: "<<create>>", destroy: "<<destroy>>" };
+// 세로 간격(픽셀). BAR 는 StarUML 이 허용하는 가장 짧은 활성 막대이고 엔진의 값과 같습니다.
+const STEP = 30, BAR = 28, HEAD = 52, NAME_MAX = 252; // HEAD: 꼬리표와 조건 글자. StarUML 이 조건을 언제나 상자 위에서 34픽셀 아래에 씁니다.
+// 이름과 합쳐 width 를 넘는 인자는 앞의 것만 남깁니다.
+function fewer(name, args, width) {
+  if (!args || textWidth(`${name}(${args})`) <= width) return args;
+  const all = args.split(/,\s*/), keep = []; for (const a of all) { if (textWidth(`${name}(${[...keep, a, "…"].join(", ")})`) > width) break; keep.push(a); }
+  return [...keep, "…"].join(", ");
+}
 function sequence(g) {
-  const label = (m, i) => `${i + 1} : ${(m.caption || m.text).replace(/\(\s*\)$/, "")}${m.type === "request" || m.type === "return" ? "" : `(${(!m.caption && m.args) || ""})`}`; // StarUML 은 호출에 언제나 괄호를 붙입니다.
+  const named = (m, i) => `${i + 1} : ${(m.caption || m.text).replace(/\(\s*\)$/, "")}`, short = g.messages.map((m, i) => (m.caption ? "" : fewer(named(m, i), m.args, NAME_MAX)));
+  const label = (m, i) => `${named(m, i)}${m.type === "request" || m.type === "return" ? "" : `(${short[i] || ""})`}`; // StarUML 은 호출에 언제나 괄호를 붙입니다.
   const P = g.participants.map(p => ({ w: Math.max(90, textWidth(p.name) + 30), x: 0 })), at = new Map(g.participants.map((p, i) => [p.id, i]));
   P.forEach((p, i) => { p.x = i ? P[i - 1].x + Math.max(130, (P[i - 1].w + p.w) / 2 + 30) : 40 + p.w / 2; });
   // 라벨은 이웃한 두 생명선 사이에만 둡니다. 여러 생명선을 건너는 메시지도 글자가 점선에 걸리지 않습니다.
@@ -389,24 +398,25 @@ function sequence(g) {
     f.right = Math.max(26, ...f.K.filter(m => m.a === m.b && m.a === f.hi).map(m => m.need - 10), ...inner.filter(x => x.hi === f.hi).map(x => x.right + 12));
   }
   for (const f of F) { push(f.lo, f.left + 18 - (P[f.lo].x - (f.lo ? P[f.lo - 1].x : 0))); if (f.hi + 1 < P.length) push(f.hi + 1, f.right + 18 - (P[f.hi + 1].x - P[f.hi].x)); }
-  let top = 122, clear = 0; // 다음에 그릴 수 있는 높이, 앞 메시지의 활성 막대가 끝나는 높이
+  // 자리가 남으면 줄였던 인자를 되살립니다. 그래도 줄인 것은 전체를 설명란에 남깁니다.
+  g.messages.forEach((m, i) => { const k = M[i]; if (m.args && !m.caption && short[i] !== m.args) short[i] = fewer(named(m, i), m.args, Math.max(NAME_MAX, k.a === k.b ? 0 : P[k.gap + 1].x - P[k.gap].x - 34)); });
+  let top = 122, clear = 100; // 다음 메시지를 그을 높이, 상자나 칸을 열 수 있는 높이(앞 메시지의 활성 막대가 끝난 곳)
   const messages = g.messages.map((m, i) => {
     const k = M[i], self = k.a === k.b; let boxed = false;
-    for (const f of F) for (const [n, o] of f.ops.entries()) if (o.a === i) { if (!boxed) top = Math.max(top, clear); boxed = true; if (n) { o.y = top; top += 34; } else { f.y = top; o.y = top + 20; top += 52; } }
+    for (const f of F) for (const [n, o] of f.ops.entries()) if (o.a === i) { if (!boxed) top = clear; boxed = true; if (n) { o.y = top; top += 34; } else { f.y = top; o.y = top + 20; top += HEAD; } }
     if (k.mark) top += 14; // <<create>>, <<destroy>> 가 이름 위에 한 줄 더 들어갑니다.
-    const y = boxed ? top - 4 : top + 28, { branch, loop, ...rest } = m;
-    const r = { ...rest, y, ...(k.mark && !self ? { stereo: [R((P[k.gap].x + P[k.gap + 1].x) / 2), y - 24] } : {}), label: self ? [R(P[k.a].x + 30 + 10 + textWidth(label(m, i)) / 2), y + 10] : [R((P[k.gap].x + P[k.gap + 1].x) / 2), y - 10] };
+    const y = boxed ? top - (F.some(f => f.a === i) ? 12 : 4) : top, // 조건은 첫 생명선 왼쪽에 있어 메시지와 같은 높이여도 됩니다.
+      { branch, loop, ...rest } = m;
+    const r = { ...rest, y, ...(m.args && !m.caption && short[i] !== m.args ? { args: short[i], allArgs: m.args } : {}), ...(k.mark && !self ? { stereo: [R((P[k.gap].x + P[k.gap + 1].x) / 2), y - 24] } : {}), label: self ? [R(P[k.a].x + 30 + 10 + textWidth(label(m, i)) / 2), y + 10] : [R((P[k.gap].x + P[k.gap + 1].x) / 2), y - 10] };
     // 상자를 만들지 못했을 때 메시지 앞에 붙일 조건
     for (const f of F) for (const o of f.ops) if (o.a === i) { const w = f.type === "loop" ? "each" : "when"; r[w] = r[w] ? `${r[w]}, ${o.guard}` : o.guard; }
-    top = y + (self ? 30 : 18); clear = y + (m.type === "return" ? 18 : self ? 54 : 34);
-    if (F.some(f => f.ops.some(o => o.b === i))) {
-      top = clear;
-      const closing = F.filter(f => f.b === i).reverse(); for (const f of closing) { f.bottom = top; top += 8; } if (closing.length) top += 4;
-    }
+    const again = m.type !== "return" && m.type !== "request" && i + 1 < g.messages.length && g.messages[i + 1].to === m.to; // 같은 곳에 잇달아 놓이는 막대가 한 덩어리로 보이지 않게 띄웁니다.
+    top = y + STEP + (self ? 20 : 0) + (again ? 8 : 0); clear = y + (m.type === "return" ? 13 : BAR + (self ? 26 : 6)); // 호출한 쪽의 막대는 안쪽 호출보다 조금 더 내려옵니다.
+    const closing = F.filter(f => f.b === i).reverse(); for (const f of closing) { f.bottom = clear; clear += 8; } if (closing.length) top = clear + STEP - 12;
     return r;
   });
   const frames = F.map(f => { const x = R(P[f.lo].x - f.left); return { type: f.type, x, y: f.y, w: R(P[f.hi].x + f.right) - x, h: f.bottom - f.y, operands: f.ops.map((o, n) => ({ guard: o.guard, y: o.y, h: (n + 1 < f.ops.length ? f.ops[n + 1].y : f.bottom) - o.y })) }; });
-  const bottom = top + 48, right = R(Math.max(...P.map(p => p.x + p.w / 2), ...frames.map(f => f.x + f.w), ...M.filter(m => m.a === m.b).map(m => P[m.a].x + m.need)));
+  const bottom = Math.max(top, clear) + 26, right = R(Math.max(...P.map(p => p.x + p.w / 2), ...frames.map(f => f.x + f.w), ...M.filter(m => m.a === m.b).map(m => P[m.a].x + m.need)));
   return { ...g, participants: g.participants.map((p, i) => ({ ...p, cx: R(P[i].x), w: R(P[i].w) })), messages, frames, bottom, right, ...(g.frame ? { outline: { x: 12, y: 12, w: Math.max(right + 8, textWidth(g.frame) + 80), h: bottom + 4 } } : {}) };
 }
 

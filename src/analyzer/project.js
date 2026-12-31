@@ -1,7 +1,7 @@
 "use strict";
 // 프로젝트 색인: 파일 목록, 진입점, 호출 추적. 여기서 나온 줄 번호가 다이어그램의 근거가 됩니다.
 const fs = require("fs"), path = require("path");
-const { parseFile, langOf, KEYWORDS, clean } = require("./parse"), { isFullPath, HINT } = require("../paths");
+const { parseFile, headerDocs, langOf, KEYWORDS, clean } = require("./parse"), { isFullPath, HINT } = require("../paths"), { plain, faulty } = require("../tidy");
 
 const SKIP_DIR = /^(\..+|node_modules|bower_components|build|dist|out|bin|obj|target|venv|env|__pycache__|site-packages|vendor|third_party|3rdparty|external|coverage|packages|generated|tests?|__tests__|specs?|e2e|mocks?|__mocks__)$/i;
 const SKIP_FILE = /(\.min\.js|\.d\.ts|\.designer\.cs|\.g(\.i)?\.cs|\.(test|spec|stories|config)\.[cm]?[jt]sx?|Tests?\.(java|kt|cs)|^test_.*\.py|_test\.(py|c|cc|cpp)|^conftest\.py|AssemblyInfo\.cs)$/i;
@@ -77,7 +77,16 @@ class Project {
       if (f.decl || !f.cls) continue;
       for (const c of this.classes.get(f.cls) || []) if (!c.methods.includes(f)) c.methods.push(f);
     }
+    // C 와 C++ 는 함수의 설명을 헤더에만 적기도 합니다.
+    const said = new Map(); for (const p of this.files.values()) if (/\.(h|hh|hpp|hxx)$/i.test(p.file)) for (const [k, v] of headerDocs(p.src)) if (!said.has(k)) said.set(k, v);
+    if (said.size) for (const p of this.files.values()) for (const f of p.functions) if (!f.doc && !f.cls && ["c", "cpp"].includes(f.lang)) f.doc = said.get(f.name) || "";
     this.entries = this.findEntries();
+  }
+
+  // 진입점이 아닌 함수에서 시작할 때. 다른 함수가 부르는 공개 함수는 진입점 목록에 없습니다.
+  startAt(name) {
+    const k = String(name).trim().replace(/\(\s*\)$/, "").toLowerCase(), all = [...this.files.values()].flatMap(p => p.functions.filter(f => !f.decl)), fn = all.find(f => f.name.toLowerCase() === k) || all.find(f => `${f.cls || f.mod}.${f.name}`.toLowerCase() === k);
+    return fn ? { id: fn.name, kind: "api", label: fn.name, fn, file: fn.file, source: `${fn.file}:${fn.line}`, roles: [] } : null;
   }
 
   // ── 진입점 ────────────────────────────────────────────────────────────
@@ -405,7 +414,7 @@ class Project {
   // guards 는 바깥부터 순서대로이고, 같은 if 의 갈래는 chain 이 같고 at 이 다릅니다.
   context(p, f, pos) {
     const guards = [], m = p.masked, src = p.src;
-    const add = (kind, text, at, chain = at, other = false) => guards.push({ kind, text, at, chain, other });
+    const add = (kind, text, at, chain = at, other = false, prior = []) => guards.push({ kind, text, at, chain, other, prior }); // prior: else 앞 갈래들
     // else 가 이어지는 첫 if 의 위치
     const root = b => (/^\s*else\b/.test(m.slice(b.headerStart, b.open)) ? elseRoot(b.headerStart) : b.open);
     const elseRoot = s => {
@@ -414,6 +423,13 @@ class Project {
       let t = s - 1; while (t > f.open && !";{}".includes(m[t - 1])) t--;
       if (/^\s*else\b/.test(m.slice(t, s))) return elseRoot(t);
       const q = m.slice(t, s).search(/\bif\s*\(/); return q < 0 ? s : t + q;
+    };
+    // s 에서 시작하는 else 의 앞 갈래들. bad: 오류만 적고 끝나는 갈래. 조건이 성공 확인이면 그 else 가 실패한 흐름이라 아닙니다.
+    const priors = s => {
+      while (s > f.open && /\s/.test(m[s - 1])) s--;
+      const blk = p.blocks.find(x => x.close === s - 1); let t = s - 1; if (blk) t = blk.headerStart; else while (t > f.open && !";{}".includes(m[t - 1])) t--;
+      const q = m.slice(t, blk ? blk.open : s).search(/\bif\s*\(/), c = q >= 0 && paren(t + q); if (!c) return [];
+      return [...(/^\s*else\b/.test(m.slice(t, s)) ? priors(t) : []), { text: clean(c.text), at: blk ? blk.open : t + q, bad: plain(clean(c.text)) !== "" && faulty(blk ? m.slice(blk.open + 1, blk.close) : m.slice(c.end + 1, s)) }];
     };
     const paren = at => { const o = m.indexOf("(", at); return o >= 0 && p.pairs.has(o) ? { text: src.slice(o + 1, p.pairs.get(o)), end: p.pairs.get(o) } : null; };
     const loopText = t => clean(t).replace(/^(?:final\s+|const\s+|let\s+|var\s+)+/, "");
@@ -426,8 +442,9 @@ class Project {
         const t = lines[i].trim().replace(/:\s*(#.*)?$/, "");
         let k;
         const first = () => { for (let j = i; j > top; j--) { if (!lines[j].trim() || ind(lines[j]) > cur) continue; if (ind(lines[j]) < cur) break; if (/^\s*if\b/.test(lines[j])) return j; } return i; };
-        if ((k = /^(?:if|elif)\s+(.+)/.exec(t))) add("opt", k[1], i, first());
-        else if (/^else$/.test(t)) { for (let j = i - 1; j > top; j--) if (lines[j].trim() && ind(lines[j]) === cur) { const q = /^(?:if|elif)\s+(.+?):/.exec(lines[j].trim()); if (q) add("opt", `not (${q[1]})`, i, first(), true); break; } else if (lines[j].trim() && ind(lines[j]) < cur) break; }
+        const earlier = () => { const out = []; for (let j = i - 1; j > top; j--) { if (!lines[j].trim() || ind(lines[j]) > cur) continue; const q = ind(lines[j]) === cur && /^(if|elif)\s+(.+?):/.exec(lines[j].trim()); if (!q) break; out.unshift({ text: clean(q[2]), at: j, bad: false }); if (q[1] === "if") break; } return out; };
+        if ((k = /^(if|elif)\s+(.+)/.exec(t))) add("opt", k[2], i, first(), false, k[1] === "elif" ? earlier() : []);
+        else if (/^else$/.test(t)) { for (let j = i - 1; j > top; j--) if (lines[j].trim() && ind(lines[j]) === cur) { const q = /^(?:if|elif)\s+(.+?):/.exec(lines[j].trim()); if (q) add("opt", `not (${q[1]})`, i, first(), true, earlier()); break; } else if (lines[j].trim() && ind(lines[j]) < cur) break; }
         else if ((k = /^except\s*(.*)/.exec(t))) add("opt", `예외 ${k[1]}`.trim(), i);
         else if ((k = /^(?:async\s+)?for\s+(.+)/.exec(t)) || (k = /^while\s+(.+)/.exec(t))) add("loop", k[1], i);
       }
@@ -443,15 +460,13 @@ class Project {
         k = [...h.matchAll(/\b(if|while|for|foreach|catch|switch|when)\s*(?:await\s*)?\(/g)].find(x => { const e = p.pairs.get(b.headerStart + x.index + x[0].length - 1); return e && !m.slice(e + 1, b.open).trim(); });
         if (k) {
           const c = paren(b.headerStart + k.index);
-          if (k[1] === "if") add("opt", c.text, b.open, root(b));
+          if (k[1] === "if") add("opt", c.text, b.open, root(b), false, /^\s*else\b/.test(h) ? priors(b.headerStart) : []);
           else if (k[1] === "catch") add("opt", `예외 ${c.text.trim().split(/\s+/)[0]}`, b.open);
           else if (k[1] === "switch" || k[1] === "when") { const x = this.caseOf(p, f, b, pos); if (x) add("opt", `${clean(c.text)} = ${x.text}`, x.at, b.open); }
           else add("loop", loopText(c.text), b.open);
         } else if (/\bwhen\s*$/.test(h)) { const x = this.caseOf(p, f, b, pos); if (x) add("opt", x.text, x.at, b.open); }
         else if (/^\s*else\s*$/.test(h)) {
-          const before = p.blocks.find(x => x.parent === b.parent && x.close < b.open && !m.slice(x.close + 1, b.headerStart).trim() && /\bif\s*\(/.test(m.slice(x.headerStart, x.open)));
-          const c = before && paren(before.headerStart + m.slice(before.headerStart, before.open).search(/\bif\s*\(/));
-          if (c) add("opt", `not (${clean(c.text)})`, b.open, root(b), true);
+          const P = priors(b.headerStart); if (P.length) add("opt", `not (${P[P.length - 1].text})`, b.open, root(b), true, P);
         }
       }
       // 중괄호 없는 if/for
@@ -460,12 +475,10 @@ class Project {
       for (const k of m.slice(s, pos).matchAll(/\b(if|for|while|foreach)\s*\(/g)) {
         const c = paren(s + k.index), rest = c && c.end < pos ? m.slice(c.end + 1, pos).trimStart() : "\n";
         if (rest.includes("\n") && !/^[\w$.]*\s*\n\s*[.?]/.test(rest)) continue; // 다음 줄은 다른 문장
-        if (k[1] !== "if") add("loop", loopText(c.text), s + k.index); else add("opt", /\belse\b/.test(rest) ? `not (${clean(c.text)})` : c.text, s + k.index, /^\s*else\b/.test(m.slice(s, pos)) ? elseRoot(s) : s + k.index);
+        if (k[1] !== "if") add("loop", loopText(c.text), s + k.index); else add("opt", /\belse\b/.test(rest) ? `not (${clean(c.text)})` : c.text, s + k.index, ...(/^\s*else\b/.test(m.slice(s, pos)) ? [elseRoot(s), false, priors(s)] : [s + k.index]));
       }
       if (/^\s*else\b(?!\s*if\b)/.test(m.slice(s, pos))) { // 중괄호 없는 else: 바로 앞 if 의 조건을 뒤집음
-        const blk = p.blocks.find(x => x.close === s - 1), last = [...m.slice(blk ? blk.headerStart : f.open, blk ? blk.open : s).matchAll(/\bif\s*\(/g)].pop();
-        const c = last && paren((blk ? blk.headerStart : f.open) + last.index);
-        if (c && (blk ? !m.slice(c.end + 1, blk.open).trim() : /^[^;{}]*;\s*$/.test(m.slice(c.end + 1, s)))) add("opt", `not (${clean(c.text)})`, s, elseRoot(s), true);
+        const P = priors(s); if (P.length) add("opt", `not (${P[P.length - 1].text})`, s, elseRoot(s), true, P);
       }
       // 컬렉션 람다 반복
       if (!["c", "cpp"].includes(f.lang)) for (const l of (f.lambdas ||= [...m.slice(f.open, f.close).matchAll(/\??\.\s*(?:forEach|each|map|flatMap|ForEach)\s*[({]/g)])) {
@@ -474,7 +487,7 @@ class Project {
         if ((p.pairs.get(o) || 0) > pos) add("loop", `${(/[\w$.()]+$/.exec(m.slice(Math.max(f.open, at - 80), at).trimEnd()) || ["목록"])[0]} 각각`, o);
       }
     }
-    for (const g of guards) g.text = shorten(g.text, 60);
+    for (const g of guards) { g.raw = clean(g.text); g.py = f.lang === "python"; g.text = shorten(g.text, 60); }
     guards.sort((a, b) => a.at - b.at);
     const texts = k => guards.filter(g => g.kind === k).map(g => g.text);
     return { branch: texts("opt").join(" 이고 "), loop: texts("loop").join(", "), guards };
@@ -508,7 +521,7 @@ class Project {
       for (const c of this.callsOf(f)) {
         if (steps.length >= maxSteps) { truncated = true; break; }
         const to = part(c.key, c.part, c.external);
-        const step = { id: `C${steps.length + 1}`, from: self.id, to: to.id, fromName: self.name, toName: to.name, method: c.name, args: c.args, branch: c.branch, loop: c.loop, guards: c.guards, doc: c.fn ? c.fn.doc : "", source: c.source, level, parent, ret: "", retSource: "" };
+        const step = { id: `C${steps.length + 1}`, fn: c.fn || null, from: self.id, to: to.id, fromName: self.name, toName: to.name, method: c.name, args: c.args, branch: c.branch, loop: c.loop, guards: c.guards, doc: c.fn ? c.fn.doc : "", source: c.source, level, parent, ret: "", retSource: "" };
         if (c.fn) Object.assign(step, this.returnOf(c.fn));
         if (c.note) notes.add(c.note);
         steps.push(step);

@@ -30,6 +30,7 @@ function overlaps(g) {
     a.frames.forEach((f, n) => {
       lines.push({ from: `상자${n + 1}`, pts: rim(f) }); f.operands.slice(1).forEach(o => lines.push({ from: `칸${n + 1}`, pts: [[f.x, o.y], [f.x + f.w, o.y]] }));
       labels.push({ t: f.type, x: f.x + 1, y: f.y + 1, w: textWidth(f.type) + 18, h: 18 }); f.operands.forEach(o => labels.push({ t: `[${o.guard}]`, x: f.x + 20, y: o.y + 14, w: textWidth(`[${o.guard}]`) - 4, h: LABEL_H }));
+      if (f.operands[0].y !== f.y + 20) bad.push(`상자 ${n + 1}: StarUML 은 첫 조건을 언제나 상자 위에서 34픽셀 아래에 씁니다`);
       if (f.h <= 0 || f.operands.some(o => o.h < 30)) bad.push(`상자 ${n + 1} 의 높이가 모자람`);
       a.frames.slice(n + 1).forEach((q, k) => { const inside = q.x > f.x && q.x + q.w < f.x + f.w && q.y > f.y && q.y + q.h < f.y + f.h; if (hit(f, q) && !inside) bad.push(`상자 ${n + 1} 과 ${n + k + 2} 가 어긋나게 겹침`); });
     });
@@ -198,4 +199,126 @@ test("활동: 분기 없이 갈라지면 거부하고, 분기 바로 뒤의 막�
   const nodes = [n("s", "start"), n("d", "decision"), n("k", "fork"), ...["a", "b", "c", "x"].map(i => n(i, "action")), n("j", "join"), n("e", "end")], flows = [f("s", "d"), f("d", "k", "예"), f("d", "x", "아니오"), ...["a", "b", "c"].flatMap(i => [f("k", i), f(i, "j")]), f("j", "e"), f("x", "e")];
   const lanes = [{ id: "p", name: "가" }, { id: "q", name: "나" }, { id: "r", name: "다" }], put = m => nodes.map(v => ({ ...v, lane: m[v.id] || "q" }));
   for (const g of [act(nodes, flows), act(put({ c: "r" }), flows, { lanes }), act(put({ a: "p", s: "p" }), flows, { lanes, lane_direction: "horizontal" })]) { assert.equal(errs(g), ""); assert.ok(arrange(g).flows.every(k => k.points.flat().every(Number.isFinite))); assert.deepEqual(overlaps(g), []); }
+});
+// ── 기능 블록 ──
+const B1 = [{ name: "주문 접수", items: ["OrderController", "OrderServiceImpl"] }, { name: "재고 관리", role: "재고를 차감한다", items: ["StockService", "StockMapper"] }, { name: "결제 연동", items: ["com/shop/pay"] }];
+const lines_ = g => g.messages.filter(m => m.type === "call").map(m => { const n = id => g.participants.find(p => p.id === id).name; return `${n(m.from)}>${n(m.to)}:${m.text}`; });
+test("블록: 지정한 이름과 순서 그대로, 블록 안의 호출은 빼고 상자는 남긴다", () => {
+  const r = run({ types: ["sequence"], entries: ["POST /orders"], blocks: B1 }), g = r.spec.diagrams[0]; assert.deepEqual(check(r.spec).errors, []); assert.deepEqual(overlaps(g), []);
+  assert.deepEqual(g.participants.slice(1, 4).map(p => p.name), ["주문 접수", "재고 관리", "결제 연동"]); assert.match(g.participants[2].role, /^재고를 차감한다\r\ndecrease/);
+  const l = lines_(g); assert.ok(l.includes("주문 접수>재고 관리:decrease") && l.includes("주문 접수>결제 연동:pay")); assert.ok(!l.some(x => /validate|createOrder|updateQuantity/.test(x)));
+  const at = t => g.messages.findIndex(m => m.text === t) + 1, box = t => g.frames.find(f => f.operands.some(o => o.first <= at(t) && at(t) <= o.last)); assert.equal(box("decrease").type, "loop"); assert.equal(box("pay").type, "opt");
+  assert.deepEqual(run({ types: "sequence", entries: "POST /orders", blocks: JSON.stringify(Object.fromEntries(B1.map(b => [b.name, b.items]))) }).spec.diagrams[0].messages, g.messages, "문자열로 보내도 같다");
+});
+test("블록: 여러 흐름도 한 장에, 함수가 파일보다 먼저, 잘못 적은 이름은 알린다", () => {
+  const r = run({ types: ["sequence"], entries: ["POST /orders", "DELETE /orders/{id}", "GET /orders/all"], blocks: B1 }); assert.equal(r.spec.diagrams.length, 1); const g = r.spec.diagrams[0];
+  assert.deepEqual(g.messages.filter(m => m.type === "request").map(m => m.text), ["POST /orders", "DELETE /orders/{id}", "GET /orders/all"]); assert.deepEqual(check(r.spec).errors, []); assert.deepEqual(overlaps(g), []); assert.equal(new Set(g.participants.map(p => p.id)).size, g.participants.length);
+  const q = run({ types: ["sequence"], entries: ["POST /orders"], blocks: [{ name: "전체", items: ["com/shop"] }, { name: "차감", items: ["decrease()"] }, { name: "없음", items: ["NoSuch"] }] }); assert.ok(lines_(q.spec.diagrams[0]).includes("전체>차감:decrease")); assert.match(q.notes.join("\n"), /찾지 못한 이름: NoSuch/); assert.match(q.notes.join("\n"), /그리지 않은 블록: 없음/);
+  assert.throws(() => run({ types: ["sequence"], blocks: B1 }), /entries 로 그릴 흐름/); assert.throws(() => run({ types: ["sequence"], entries: ["POST /orders"], blocks: [{ items: ["x"] }] }), /name 이 필요/); assert.throws(() => run({ types: ["sequence"], entries: ["POST /orders"], blocks: [{ name: "가", items: ["com", "RestTemplate", "OrderRepository"] }] }), /안에서 일어나 그릴 메시지가 없습니다/); assert.match(run({ types: ["sequence"], entries: ["POST /orders"], blocks: [{ name: "가", items: ["com"] }] }).notes.join(), /어느 블록에도 넣지 않은 함수.*OrderRepository\(save\)/);
+});
+test("블록: 긴 C 흐름도 자르지 않고 모두 담고, 한도를 넘으면 줄이는 방법을 알린다", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "staruml5-test-")), n = 90, put = (k, f) => fs.writeFileSync(path.join(dir, "m.c"), `#include "io.h"\n${Array.from({ length: k }, (_, i) => `static int Step${i}(int a) {\n  return ${f}(a);\n}\n`).join("")}void Run(void) {\n${Array.from({ length: k }, (_, i) => `  Step${i}(1);\n`).join("")}}\n`);
+  fs.writeFileSync(path.join(dir, "io.h"), "/** 값을 쓴다. */\nint Write(int a);\n"); fs.writeFileSync(path.join(dir, "io.c"), "#include \"io.h\"\nint Write(int a) {\n  return a + 1;\n}\n");
+  const go = () => draft({ project_root: dir, types: ["sequence"], entries: ["Run"], blocks: [{ name: "단계", items: ["m.c"] }, { name: "입출력", items: ["io.c"] }] });
+  try {
+    put(n, "Write"); let g = go().spec.diagrams[0]; assert.equal(g.messages.filter(m => m.text === "Write").length, n); assert.equal(g.messages.filter(m => m.type === "return").length, n);
+    put(200, "Write"); const r = go(); g = r.spec.diagrams[0]; assert.equal(r.spec.diagrams.length, 1); assert.equal(g.messages.filter(m => m.type === "return").length, 200); assert.match(r.notes.join(), /5000x5000\)에 다 들어가지 않아 그릴 때 \d장으로/);
+    put(320, "Write"); assert.throws(go, /한 번에 그리기에는 많습니다: 메시지 64\d개/);
+    put(3, "Write"); const { open } = require("../src/analyzer/project"), p = open(dir); assert.equal(p.startAt("Write()").fn.doc, "값을 쓴다.", "헤더에만 적은 설명"); assert.ok(!p.entries.some(e => e.label === "Write")); assert.equal(draft({ project_root: dir, types: ["activity"], entries: ["Step1"] }).spec.diagrams.length, 1, "진입점이 아닌 함수에서 시작");
+  } finally { fs.rmSync(dir, { recursive: true }); }
+});
+
+// ── 크기 ──
+const { pages, size, PAGE } = require("../src/pages"), { arrange: put_ } = require("../src/layout");
+const long = (people, n, name = "") => { const messages = [], frames = []; for (let i = 0; messages.length < n; i++) { const a = `p${i % people}`, b = `p${(i + 1 + (i % 3)) % people}`; messages.push({ from: a, to: b, type: "call", text: `step${i}${name}` }, { from: b, to: a, type: "return", text: "ok" }); if (i % 4 === 1) frames.push({ type: "opt", operands: [{ guard: `조건 ${i}`, first: messages.length - 1, last: messages.length }] }); } return { type: "sequence", name: "긴 흐름", participants: Array.from({ length: people }, (_, i) => ({ id: `p${i}`, name: `블록 ${i}` })), messages, frames }; };
+test("크기: 화면에 들어가면 한 장, 넘을 때만 나누고 빠지는 메시지가 없다", () => {
+  const small = long(8, 120); assert.deepEqual(pages(small), [small]); assert.equal(pages({ type: "activity" }).length, 1);
+  for (const [g, max] of [[long(8, 150), 2], [long(8, 600), 5], [long(30, 600), 5], [long(24, 80, "X".repeat(40)), 4]]) {
+    const L = pages(g); assert.ok(L.length > 1 && L.length <= max, `${L.length}장`); assert.deepEqual(L.flatMap(p => p.messages.map(m => m.text)), g.messages.map(m => m.text)); assert.deepEqual(L.map(p => p.name), L.map((_, i) => `긴 흐름 (${i + 1}/${L.length})`));
+    for (const p of L) { const s = size(put_(p)); assert.ok(s.w <= PAGE && s.h <= PAGE, `${s.w}x${s.h}`); assert.deepEqual(overlaps(p), []); assert.equal(p.messages.at(-1).type, "return", "호출과 응답 사이는 끊지 않는다"); assert.ok(!p.frames.some(f => /이어서/.test(f.operands[0].guard)), "상자를 끊지 않는다"); }
+  }
+});
+test("크기: 흐름의 경계에서 먼저 나누고, 끊을 수밖에 없는 상자는 이어진다고 적는다", () => {
+  const a = long(6, 100), b = long(6, 110), start = t => ({ from: "p0", to: "p1", type: "request", text: t }), g = { ...a, messages: [start("흐름 1"), ...a.messages, start("흐름 2"), ...b.messages], frames: [] };
+  assert.deepEqual(pages(g).map(p => p.messages[0].text), ["흐름 1", "흐름 2"]);
+  const w = { ...long(6, 320), frame: "전체 흐름", frames: [{ type: "loop", operands: [{ guard: "전체", first: 1, last: 320 }] }, { type: "alt", operands: [{ guard: "가", first: 3, last: 200 }, { guard: "그 외", first: 201, last: 318 }] }], notes: [{ target: "m250", text: "메모" }, { target: "p1", text: "참여자" }, { text: "전체" }] }, L = pages(w);
+  assert.equal(L.length, 3); assert.deepEqual(L.map(p => p.frames[0].operands[0].guard), ["전체", "전체 (이어서)", "전체 (이어서)"]); assert.deepEqual(L.map(p => p.frames[1].operands.map(o => o.guard)), [["가"], ["가 (이어서)", "그 외"], ["그 외 (이어서)"]]);
+  assert.deepEqual(L.map(p => p.notes.length), [2, 0, 1]); const m = +L[2].notes[0].target.slice(1); assert.equal(L[2].messages[m - 1].text, w.messages[249].text); for (const p of L) { assert.deepEqual(overlaps(p), []); assert.ok(p.frames.every(f => f.operands.every(o => o.first >= 1 && o.last <= p.messages.length))); }
+});
+test("크기: 메시지 사이는 30픽셀, 폭을 넓히는 긴 인자는 줄이고 전체는 설명란에 남긴다", () => {
+  const args = "pContext, pConfiguration, uiTimeoutMilliseconds, pResultBuffer", g = put_({ type: "sequence", name: "a", participants: [{ id: "a", name: "가" }, { id: "b", name: "나" }], messages: [{ from: "a", to: "b", type: "call", text: "RegisterPeer", args }, { from: "b", to: "a", type: "return", text: "ok" }, { from: "a", to: "b", type: "call", text: "Close", args: "pContext" }], frames: [] });
+  assert.deepEqual(g.messages.map(m => m.y - g.messages[0].y), [0, 30, 60]); assert.match(g.messages[0].args, /^pContext, .*…$/); assert.equal(g.messages[0].allArgs, args); assert.equal(g.messages[2].args, "pContext"); assert.ok(g.participants[1].cx - g.participants[0].cx < 300);
+});
+
+// ── 오류 검사 상자와 부수적인 호출 ──
+const { plain, faulty } = require("../src/tidy");
+test("정리: 성공 확인과 오류만 적는 갈래를 코드의 모양으로 가려낸다", () => {
+  for (const s of ["APP_OK == eError", "eError == APP_OK", "(S_OK == hr)", "SUCCEEDED(hr)", "Status::OK == s", "not (APP_OK != eError)", "APP_OK == eError && ERROR_SUCCESS == p->iCode"]) assert.equal(plain(s), "", s);
+  for (const s of ["APP_OK != eError", "not (APP_OK == eError)", "count == 0", "eType == TYPE_BOOK", "APP_OK == a || b", "bOk", "NULL != pUser", "LOOKUP == x", "not (0 <= iSocket)", "APP_OK == a or b"]) assert.equal(plain(s), undefined, s);
+  assert.equal(plain("(APP_OK == eError) && (NULL != pName)"), "NULL != pName"); assert.equal(plain("(i < n) && (APP_OK == e) && f(a && b)"), "i < n && f(a && b)"); assert.equal(plain("result == Code.SUCCESS and order.paid"), "order.paid");
+  for (const s of ["{ eError = APP_ERR_ARGUMENT; }", "return NULL;", "return -1;", "p->iStatus = STATUS_BAD_INPUT; return STATUS_BAD_INPUT;", "throw new IllegalStateException();", "e = ErrorCode.INVALID;"]) assert.ok(faulty(s), s);
+  for (const s of ["eError = APP_OK;", "bUsed = true;", "return 0;", "return pUser;", "code = NO_ERROR;", "if (a) { e = APP_ERR_X; }", "/* 할 일 없음 */", "a == APP_ERR_X;"]) assert.ok(!faulty(s), s);
+});
+test("정리: 성공 흐름의 상자만 빠지고 실패 처리와 갈래는 남으며, skip 은 안쪽 호출까지 뺀다", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "staruml5-test-"));
+  fs.writeFileSync(path.join(dir, "io.c"), "int Send(int a) {\n  WriteLog(a);\n  return a;\n}\nint Undo(int a) {\n  return a;\n}\nint Retry(int a) {\n  return a;\n}\n");
+  fs.writeFileSync(path.join(dir, "log.c"), "/** 기록을 남긴다. */\nvoid WriteLog(int a) {\n  Flush(a);\n}\n"); fs.writeFileSync(path.join(dir, "disk.c"), "void Flush(int a) {\n  a++;\n}\n");
+  fs.writeFileSync(path.join(dir, "main.c"), `int Run(int *p) {
+  int e = APP_OK;
+  if (NULL == p) {
+    e = APP_ERR_ARGUMENT;
+  } else {
+    e = Send(1);
+    WriteLog(1);
+  }
+  if (APP_OK == e) {
+    e = Send(2);
+    WriteLog(2);
+  }
+  if ((APP_OK == e) && (*p > 3)) {
+    e = Send(3);
+    WriteLog(3);
+  }
+  if (APP_OK == e) {
+    e = Send(4);
+  } else {
+    e = Retry(4);
+  }
+  if (APP_OK != e) {
+    Undo(1);
+  }
+  return e;
+}
+`);
+  const go = o => draft({ project_root: dir, types: ["sequence"], entries: ["Run"], blocks: [{ name: "실행", items: ["main.c"] }, { name: "전송", items: ["io.c"] }, { name: "기록", items: ["log.c"] }, { name: "디스크", items: ["disk.c"] }], ...o }), boxes = r => r.spec.diagrams[0].frames.map(f => `${f.type}:${f.operands.map(o => o.guard).join("/")}`), calls = r => r.spec.diagrams[0].messages.filter(m => m.type === "call").map(m => m.text);
+  try {
+    const all = go({ all_checks: true }), r = go({}), s = go({ skip: ["WriteLog()", "NoSuch"] });
+    assert.deepEqual(boxes(all), ["opt:not (NULL == p)", "opt:APP_OK == e", "opt:(APP_OK == e) && (*p > 3)", "alt:APP_OK == e/그 외", "opt:APP_OK != e"]); assert.doesNotMatch(all.notes.join(), /그리지 않았습니다/);
+    assert.deepEqual(boxes(r), ["opt:*p > 3", "alt:APP_OK == e/그 외", "opt:APP_OK != e"]); assert.deepEqual(calls(r), calls(all)); assert.match(r.notes.join("\n"), /오류 검사만 하는 상자 2개/); assert.match(r.notes.join("\n"), /여러 번 부르는 함수: Send 4번, WriteLog 4번\(기록을 남긴다\.?\)/);
+    assert.deepEqual(calls(s), ["Send", "Send", "Send", "Send", "Retry", "Undo"]); assert.match(s.notes.join("\n"), /skip 으로 뺀 호출: WriteLog 4번/); assert.match(s.notes.join("\n"), /skip 에 적었지만 소스에서 찾지 못한 이름: NoSuch/); for (const x of [all, r, s]) { assert.deepEqual(check(x.spec).errors, []); assert.deepEqual(overlaps(x.spec.diagrams[0]), []); }
+  } finally { fs.rmSync(dir, { recursive: true }); }
+});
+// 무작위 if / else if / else 를 만들어, 상자가 뜻하는 호출과 코드가 실행하는 호출을 모든 조건 조합으로 비교합니다. e 는 오류 값이고 참이면 성공입니다.
+for (const lang of ["c", "py"]) test(`정리: 무작위 조건문에서 상자가 뜻하는 호출과 코드가 실행하는 호출이 같다 (${lang})`, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "staruml5-test-")), V = ["aa", "bb", "cc", "e"], bad = [], py = lang === "py", N = 120; let seed = 11; const rnd = n => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) % n; };
+  let no = 0; const v3 = () => V[rnd(3)], cond = () => [v3(), `!${v3()}`, "APP_OK == e", "APP_OK == e", "APP_OK != e", `${v3()} && ${v3()}`, `(APP_OK == e) && (${v3()})`, `${v3()} || ${v3()}`][rnd(8)], call = () => ({ call: no++ });
+  const block = d => Array.from({ length: 1 + rnd(2) }, () => { const k = rnd(d > 2 ? 3 : 6); if (k < 2) return [{ text: "x = 1" }, { text: "e2 = APP_ERR_X" }][k]; if (k === 2) return call(); const arms = [{ if: cond(), body: block(d + 1) }]; for (let i = rnd(3); i > 0; i--) arms.push({ if: cond(), body: block(d + 1) }); if (rnd(2)) arms.push({ body: block(d + 1) }); return { arms }; });
+  const pad = n => "    ".repeat(n), word = s => s.replace(/!(?!=)/g, "not ").replace(/&&/g, "and").replace(/\|\|/g, "or");
+  const show = (B, n) => B.map(s => (s.arms ? s.arms.map((a, i) => { const head = a.if ? `${i ? (py ? "elif " : "else if ") : "if "}${py ? word(a.if) : `(${a.if})`}` : "else", one = !py && a.body.length === 1 && a.body[0].call !== undefined && a.body[0].call % 3 === 0; return one ? `${pad(n)}${head} Do${a.body[0].call}(1);` : `${pad(n)}${head}${py ? ":" : " {"}\n${show(a.body, n + 1)}${py ? "" : `\n${pad(n)}}`}`; }).join("\n") : `${pad(n)}${s.text || `${py ? "work." : ""}Do${s.call}(1)`}${py ? "" : ";"}`)).join("\n");
+  const js = s => s.replace(/\bnot \(/g, "!(").replace(/\bnot /g, "!").replace(/\band\b/g, "&&").replace(/\bor\b/g, "||").replace(/APP_OK (==|!=) e\b|\be (==|!=) APP_OK/g, (_, a, b) => ((a || b) === "==" ? "e" : "(!e)")), fn = s => new Function(...V, `return !!(${js(s)});`);
+  const walk = (B, v, out) => { for (const s of B) if (s.call !== undefined) out.push(`Do${s.call}`); else if (s.arms) { const a = s.arms.find(a => !a.if || fn(a.if)(...v)); if (a && a.if && !py && plain(a.if) !== "" && a.body.some(x => /ERR/.test(x.text)) && !a.body.some(x => x.arms)) out.wrong = true; if (a) walk(a.body, v, out); } return out; };
+  const F = Array.from({ length: N }, () => [call(), ...block(0)]), main = `main.${lang}`, io = `work.${lang}`;
+  fs.writeFileSync(path.join(dir, main), (py ? "import work\n\n" : "") + F.map((b, i) => (py ? `def Run${i}(aa, bb, cc, e):\n${show(b, 1)}\n` : `void Run${i}(int aa, int bb, int cc, int e) {\n${show(b, 1)}\n}\n`)).join("\n")); fs.writeFileSync(path.join(dir, io), Array.from({ length: no }, (_, i) => (py ? `def Do${i}(a):\n    a += 1\n` : `void Do${i}(int a) {\n  a++;\n}\n`)).join("\n"));
+  try {
+    F.forEach((b, i) => { for (const all_checks of [true, false]) {
+      const g = draft({ project_root: dir, types: ["sequence"], entries: [`Run${i}`], all_checks, blocks: [{ name: "실행", items: [main] }, { name: "일", items: [io] }] }).spec.diagrams[0], boxes = g.frames.map(f => f.operands.map(o => ({ ...o, run: o.guard === "그 외" ? () => true : fn(o.guard) })));
+      for (let n = 0; n < 16; n++) {
+        const v = V.map((_, k) => !!(n & (1 << k))); if (!all_checks && !v[3]) continue; // 정리한 그림은 성공한 흐름만 비교합니다.
+        const real = walk(b, v, []); if (!all_checks && real.wrong) continue;
+        const drawn = g.messages.filter((m, j) => m.type === "call" && boxes.every(x => { const at = x.findIndex(o => o.first <= j + 1 && j + 1 <= o.last); return at < 0 || (x[at].run(...v) && !x.slice(0, at).some(o => o.run(...v))); })).map(m => m.text); // alt 는 위에서부터 처음 맞는 갈래 하나
+        if (String(real) !== String(drawn)) { bad.push(`Run${i} ${all_checks} ${v}: 코드 ${real} / 그림 ${drawn}\n${show(b, 0)}\n${JSON.stringify(g.frames)}`); break; }
+      }
+    } });
+    assert.equal(bad.length, 0, `${bad.length}/${N * 2}\n${bad.sort((a, b) => a.length - b.length).slice(0, 3).join("\n---\n")}`);
+  } finally { fs.rmSync(dir, { recursive: true }); }
 });

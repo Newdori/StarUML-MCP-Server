@@ -27,5 +27,6 @@ test("주석: Doxygen 설명, 함수 묶음의 제목, 파일의 책임", () => 
   const c = P("/**\n * @file m.c\n * @brief 시각을 보정한다.\n */\n#include <a.h>\n\n/* 수신 처리 */\n/**\n * @brief 메시지를 검사한다.\n * @param[in] a 값.\n */\nint Check(int a) {\n  return a;\n}\n\n/** 값을 읽는다. */\nint Read(void) {\n  return 1;\n}\n\n// ===== 보정 =====\n// 시계를 맞춘다.\n// 두 번째 줄\nvoid Fix(void) {\n  Read();\n}\n", "m.c");
   assert.equal(c.doc, "시각을 보정한다."); assert.deepEqual(fn(c).slice(0, 2), [["Check", "메시지를 검사한다.", "수신 처리"], ["Read", "값을 읽는다.", "수신 처리"]]); assert.equal(fn(c)[2][0], "Fix");
   assert.equal(P("/* Copyright 2020 Foo. License: MIT */\n#include <a.h>\nint f(void) {\n  return 1;\n}\n", "a.c").doc, ""); assert.equal(P("/** 첫 함수. */\nint f(void) {\n  return 1;\n}\n", "b.c").doc, "", "첫 함수의 설명은 파일의 설명이 아니다", "a.c");
+  const { headerDocs } = require("../src/analyzer/parse"); assert.deepEqual([...headerDocs("/* 파일 머리말 */\n#ifndef A\n/** 값을 쓴다. */\nint Write(int a);\n/**\n * @brief 읽는다.\n */\nextern const char *Read(void);\nint Bare(int a);\n// 콜백\ntypedef int (*cb)(int);\n#endif\n")], [["Write", "값을 쓴다."], ["Read", "읽는다."]]);
   assert.equal(P("\"\"\"주문을 처리한다.\"\"\"\nimport os\ndef f():\n    pass\n", "p.py").doc, "주문을 처리한다.");
 });

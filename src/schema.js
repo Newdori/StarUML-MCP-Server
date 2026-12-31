@@ -9,7 +9,8 @@ const MULTI = ["alt", "par", "strict", "seq"]; // 칸이 둘 이상인 상자
 const NODE = ["start", "action", "sub", "decision", "merge", "fork", "join", "object", "send", "receive", "end", "flowend"];
 const CLASS_KIND = ["class", "interface", "enum", "module", "signal", "exception", "package", "subsystem", "object"];
 const RELATION = ["association", "aggregation", "composition", "generalization", "realization", "dependency", "link", "connector"];
-const LIMIT = { participants: 10, messages: 30, usecases: 15, nodes: 35, classes: 20 };
+const LIMIT = { participants: 10, messages: 30, usecases: 15, nodes: 35, classes: 20 }; // 초안 한 장에 담는 양
+const MOST = { participants: 30, messages: 600 }; // 직접 설계했거나 블록으로 묶은 시퀀스 하나에 담는 양. 화면에 들어가지 않으면 그릴 때 나눕니다(pages.js).
 
 const str = (description, extra) => ({ type: "string", description, ...extra });
 const bool = description => ({ type: "boolean", description });
@@ -65,4 +66,4 @@ const SPEC = obj({
   new_project: bool("true면 새 StarUML 프로젝트에 그림. 저장하지 않은 변경이 있으면 중단")
 }, ["project_root", "model", "diagrams"]);
 
-module.exports = { TYPES, TYPE_LABEL, MSG, FRAME, MULTI, LINK, NODE, CLASS_KIND, RELATION, LIMIT, SPEC, ROOT, str, bool, obj, list };
+module.exports = { TYPES, TYPE_LABEL, MSG, FRAME, MULTI, LINK, NODE, CLASS_KIND, RELATION, LIMIT, MOST, SPEC, ROOT, str, bool, obj, list };

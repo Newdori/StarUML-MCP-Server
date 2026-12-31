@@ -1,7 +1,7 @@
 "use strict";
 // 다이어그램 정의가 실제 소스와 맞는지 검사합니다. 오류 문구는 AI가 읽고 고칠 수 있게 씁니다.
 const fs = require("fs"), path = require("path");
-const { TYPES, MSG, FRAME, MULTI, LINK, NODE, CLASS_KIND, RELATION, LIMIT } = require("./schema"), { isFullPath, HINT } = require("./paths");
+const { TYPES, MSG, FRAME, MULTI, LINK, NODE, CLASS_KIND, RELATION, LIMIT, MOST } = require("./schema"), { isFullPath, HINT } = require("./paths");
 
 const { unclear, dropped } = require("./frames");
 const NAMELESS = ["start", "end", "merge", "fork", "join", "flowend"]; // 이름을 그리지 않는 노드
@@ -62,7 +62,7 @@ function check(a, { saved = false } = {}) {
     sequence(g, w, map) {
       ids(g.participants, "participants", map, w);
       if (!Array.isArray(g.messages) || !g.messages.length) { errors.push(`${w}: messages 가 비어 있습니다.`); return; }
-      limit(map.size, LIMIT.participants, w, "참여자가"); limit(g.messages.length, LIMIT.messages, w, "메시지가");
+      limit(map.size, MOST.participants, w, "참여자가"); limit(g.messages.length, MOST.messages, w, "메시지가");
       const before = errors.length;
       g.messages.forEach((m, i) => {
         const at = `${w} 메시지 ${i + 1}`;

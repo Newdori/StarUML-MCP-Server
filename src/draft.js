@@ -4,10 +4,11 @@
 const { open } = require("./analyzer/project");
 const { build, pather, renumber } = require("./frames");
 const flow = require("./analyzer/flow"), classModel = require("./analyzer/model");
-const { TYPES, TYPE_LABEL, LIMIT } = require("./schema");
+const { TYPES, TYPE_LABEL, LIMIT, MOST } = require("./schema"), { pages, PAGE } = require("./pages"), { settle } = require("./tidy");
 const { check } = require("./validate");
 const path = require("path");
 
+const DEEP = { depth: 12, maxSteps: 3000 }; // 호출을 끝까지 따라갈 때
 const ACTOR = { http: "사용자", ui: "사용자", cli: "사용자", tool: "AI 클라이언트", main: "사용자", api: "호출 프로그램", schedule: "스케줄러", message: "메시지 브로커" };
 // 배열 대신 문자열 하나나 JSON 문자열을 보내는 모델도 있습니다.
 const list = v => {
@@ -17,8 +18,29 @@ const list = v => {
 const text = v => (typeof v === "string" ? v.trim() : ""), cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 const describe = e => `${e.id} [${e.kind}] ${e.label} → ${e.fn.cls || e.fn.mod}.${e.fn.name}${e.roles.length ? ` (권한: ${e.roles.join(", ")})` : ""}${e.fn.doc ? ` : ${e.fn.doc}` : ""}`;
 
+// ── 기능 블록 ── [{ name, role, items }] 의 items 는 함수, 클래스, 파일, 폴더 이름입니다. 좁은 것이 먼저입니다: 함수 > 클래스 > 파일 > 안쪽 폴더
+function blocksOf(v) {
+  if (typeof v === "string") { try { v = JSON.parse(v); } catch { throw new Error("blocks 를 읽지 못했습니다. [{\"name\": \"블록 이름\", \"items\": [\"함수나 파일\"]}] 형식으로 넣으세요."); } }
+  if (v && !Array.isArray(v)) v = Object.entries(v).map(([name, items]) => ({ name, items })); // {"블록": ["함수"]} 로 보내는 모델 대응
+  const out = new Map();
+  for (const b of v || []) {
+    if (!b || !text(b.name)) throw new Error("blocks 마다 name 이 필요합니다.");
+    const name = text(b.name); if (!out.has(name)) out.set(name, { id: `B${out.size + 1}`, name, role: "", items: [], used: new Set() });
+    const x = out.get(name); x.role ||= text(b.role); x.items.push(...list(b.items).map(i => ({ raw: String(i), hit: false, key: String(i).trim().replace(/\\/g, "/").replace(/^\.?\/|\/$|\(\s*\)$/g, "").toLowerCase() })).filter(i => i.key));
+  }
+  return [...out.values()];
+}
+// 함수나 바깥 라이브러리의 호출이 이름 k 에 맞는지. 앞의 기준이 먼저입니다.
+const FIT = [(k, x) => x.names.includes(k), (k, x) => k === x.cls, (k, x) => k === x.file || x.file.endsWith(`/${k}`) || k === x.file.split("/").pop().replace(/\.[^.]+$/, ""), (k, x) => `/${x.file}`.includes(`/${k}/`)];
+const traits = fn => ({ names: [fn.name, `${fn.cls || fn.mod}.${fn.name}`].map(s => s.toLowerCase()), cls: (fn.cls || "").toLowerCase(), file: fn.file.toLowerCase() });
+function blockFor(blocks, x) {
+  const all = blocks.flatMap(b => b.items.map(i => ({ b, i })));
+  for (const fit of FIT) { const hit = all.filter(({ i }) => fit(i.key, x)).sort((p, q) => q.i.key.length - p.i.key.length)[0]; if (hit) { hit.i.hit = true; return hit.b; } }
+  return null;
+}
+
 class Drafter {
-  constructor(project) { Object.assign(this, { project, notes: [], excluded: [] }); }
+  constructor(project, { skip = null, checks = false } = {}) { Object.assign(this, { project, skip, checks, notes: [], excluded: [], gone: 0, skipped: new Map(), often: new Map() }); }
 
   // ── 유스케이스 ── 컨트롤러·모듈별로 묶어 한 장에 12개까지
   usecase(entries) {
@@ -39,26 +61,29 @@ class Drafter {
   }
 
   // ── 시퀀스 ──
-  sequence(e) {
-    const t = this.project.trace(e), keep = new Set(t.steps.map(s => s.id));
+  sequence(e, blocks) {
+    const t = this.project.trace(e, blocks ? DEEP : {}); if (this.skip) this.drop(t);
+    const keep = new Set(t.steps.map(s => s.id)), most = blocks ? MOST : LIMIT, home = blocks ? this.regroup(e, t, blocks) : t.participants[0].id;
     this.notes.push(...t.notes);
+    if (blocks) for (const s of t.steps) if (s.from === s.to) keep.delete(s.id); // 블록 안의 호출은 그리지 않습니다.
     // 같은 함수 안에서 되풀이되는 자기 호출은 처음 것만 남깁니다. 그대로 두면 C 소스는 같은 줄로 가득 찹니다.
     const seen = new Set(), again = new Set();
-    for (const s of t.steps) { const k = `${s.parent ? s.parent.id : ""}|${s.method}`; if (again.has(s.parent && s.parent.id) || (s.from === s.to && seen.has(k))) { again.add(s.id); keep.delete(s.id); } seen.add(k); }
+    if (!blocks) for (const s of t.steps) { const k = `${s.parent ? s.parent.id : ""}|${s.method}`; if (again.has(s.parent && s.parent.id) || (s.from === s.to && seen.has(k))) { again.add(s.id); keep.delete(s.id); } seen.add(k); }
     if (again.size) this.notes.push(`시퀀스 '${e.label}': 조건만 다르고 되풀이되는 내부 호출 ${again.size}개를 줄였습니다.`);
+    if (blocks && t.steps.length && !keep.size) throw new Error(`'${e.label}' 의 호출이 모두 블록 '${t.participants[0].name}' 안에서 일어나 그릴 메시지가 없습니다. 블록을 더 나누세요.`);
     if (!t.steps.length) { this.excluded.push(`${e.label} (따라갈 호출이 없음)`); return null; }
     // 한도를 넘으면 깊은 호출과 자기 호출부터 뺍니다.
-    const parts = () => new Set([t.participants[0].id, ...t.steps.filter(s => keep.has(s.id)).flatMap(s => [s.from, s.to])]);
-    const count = () => t.steps.filter(s => keep.has(s.id)).reduce((n, s) => n + 1 + (s.ret && s.from !== s.to ? 1 : 0), 2);
+    const parts = () => new Set([home, ...t.steps.filter(s => keep.has(s.id)).flatMap(s => [s.from, s.to])]);
     let removed = 0;
-    while (count() > LIMIT.messages || parts().size > LIMIT.participants - 1) {
+    const count = () => t.steps.filter(s => keep.has(s.id)).reduce((n, s) => n + 1 + (s.ret && s.from !== s.to ? 1 : 0), 2);
+    while (!blocks && (count() > most.messages || parts().size > most.participants - 1)) {
       const c = t.steps.filter(s => keep.has(s.id)), worst = c.sort((a, b) => b.level - a.level || (b.from === b.to) - (a.from === a.to) || t.steps.indexOf(b) - t.steps.indexOf(a))[0];
       keep.delete(worst.id); removed++;
     }
     if (removed || t.truncated) this.notes.push(`시퀀스 '${e.label}': ${removed ? `한 장에 담기 위해 안쪽 호출 ${removed}개를 뺐습니다.` : "더 깊은 호출은 생략했습니다."}`);
-    const used = parts(), people = t.participants.filter(p => used.has(p.id)), names = new Set(people.map(p => p.name));
+    const used = parts(), people = t.participants.filter(p => used.has(p.id)), first = people.find(p => p.id === home), names = new Set(people.map(p => p.name));
     let who = e.roles[0] || ACTOR[e.kind]; if (names.has(who)) who += " (액터)";
-    const messages = [{ from: "actor", to: people[0].id, type: "request", text: e.label, source: e.source }], paths = [[]], stack = [], pathOf = pather(t => cut(t, 30));
+    const messages = [{ from: "actor", to: first.id, type: "request", text: e.label, source: e.source }], paths = [[]], stack = [], pathOf = pather(t => cut(t, 30));
     const close = level => { while (stack.length && stack[stack.length - 1].level >= level) { const s = stack.pop(); if (s.ret && s.from !== s.to) { messages.push({ from: s.to, to: s.from, type: "return", text: s.ret, source: s.retSource }); paths.push(pathOf(s)); } } };
     for (const s of t.steps) {
       close(s.level); if (!keep.has(s.id)) continue;
@@ -67,8 +92,48 @@ class Drafter {
       messages.push(m); paths.push(pathOf(s)); stack.push(s);
     }
     close(0);
-    if (t.result.ret || e.kind === "http") messages.push({ from: people[0].id, to: "actor", type: "return", text: t.result.ret || "응답", source: t.result.retSource || e.source });
-    return { type: "sequence", name: e.label, participants: [{ id: "actor", name: who, kind: "actor" }, ...people.map(p => ({ id: p.id, name: p.name }))], messages, frames: build(paths) };
+    if (t.result.ret || e.kind === "http") messages.push({ from: first.id, to: "actor", type: "return", text: t.result.ret || "응답", source: t.result.retSource || e.source });
+    const told = settle(paths, { checks: this.checks, fit: t => cut(t, 30) }); this.gone += told.gone;
+    for (const s of t.steps) if (keep.has(s.id)) { const x = this.often.get(s.method) || { n: 0, doc: s.doc }; x.n++; this.often.set(s.method, x); }
+    return { type: "sequence", name: e.label, participants: [{ id: "actor", name: who, kind: "actor" }, ...people.map(p => ({ id: p.id, name: p.name, ...(p.role ? { role: p.role } : {}) }))], messages, frames: build(told.paths) };
+  }
+  // 그리지 않기로 한 호출과 그 안에서 일어나는 호출을 뺍니다.
+  drop(t) {
+    const names = new Map(t.participants.map(p => [p.id, p.name])), out = new Set();
+    t.steps = t.steps.filter(s => {
+      if (out.has(s.parent)) { out.add(s); return false; }
+      const p = names.get(s.to); if (!blockFor([this.skip], s.fn ? traits(s.fn) : { names: [s.method, p, `${p}.${s.method}`].map(x => x.toLowerCase()), cls: "", file: "" })) return true;
+      out.add(s); this.skipped.set(s.method, (this.skipped.get(s.method) || 0) + 1); return false;
+    });
+  }
+  // 블록으로 묶은 시퀀스는 흐름이 여럿이어도 한 장에 차례로 담습니다.
+  onePage(entries, blocks) {
+    const people = new Map(), messages = [], frames = [], parts = entries.map(e => this.sequence(e, blocks)).filter(Boolean);
+    for (const g of parts) {
+      const id = new Map(), n = messages.length, order = p => (p.kind === "actor" ? -1 : blocks.findIndex(b => b.id === p.id));
+      for (const p of g.participants) { const has = people.get(p.name); if (!has) people.set(p.name, { ...p, id: /^B/.test(p.id) ? p.id : p.kind === "actor" ? (people.size ? `actor${people.size + 1}` : "actor") : `X${people.size + 1}`, at: order(p) }); else if (p.role) has.role = [...new Set(`${has.role}, ${p.role}`.split(/, |\r\n/))].join(", "); id.set(p.id, people.get(p.name).id); }
+      messages.push(...g.messages.map(m => ({ ...m, from: id.get(m.from), to: id.get(m.to) }))); frames.push(...g.frames.map(f => ({ ...f, operands: f.operands.map(o => ({ ...o, first: o.first + n, last: o.last + n })) })));
+    }
+    const far = p => (p.at < 0 && p.kind !== "actor" ? blocks.length : p.at); // 블록에 넣지 않은 것은 오른쪽 끝에
+    if (!messages.length) return null;
+    if (messages.length > MOST.messages || people.size > MOST.participants) throw new Error(`한 번에 그리기에는 많습니다: 메시지 ${messages.length}개(최대 ${MOST.messages}), 참여자 ${people.size}개(최대 ${MOST.participants}). 서로 많이 부르는 블록을 합치거나 entries 를 나눠 두 번 그리세요.`);
+    return { type: "sequence", name: cut(parts.map(g => g.name).join(", "), 60), participants: [...people.values()].sort((a, b) => far(a) - far(b)).map(({ at, ...p }) => p), messages, frames };
+  }
+  // 참여자를 파일이나 클래스에서 기능 블록으로 바꿉니다. 처음 함수가 속한 참여자의 id 를 돌려줍니다.
+  regroup(e, t, blocks) {
+    blocks.forEach(b => b.used.clear());
+    const old = new Map(t.participants.map(p => [p.id, p])), parts = new Map(blocks.map(b => [b.id, b])), taken = new Set(blocks.map(b => b.name)), loose = new Map();
+    const inner = new Set(), place = (fn, id, method, caller) => {
+      const b = blockFor(blocks, fn ? traits(fn) : { names: [old.get(id).name, `${old.get(id).name}.${method}`].map(s => s.toLowerCase()), cls: "", file: "" }); if (b) { b.used.add(fn ? fn.name : method); b.ever = true; return b.id; }
+      if (fn && caller && caller.fn.file === fn.file && /^B/.test(caller.at)) { inner.add(fn.name); return caller.at; } // 같은 파일의 보조 함수는 부른 블록이 하는 일로 봅니다.
+      const p = old.get(id); if (!parts.has(id)) parts.set(id, { id, name: taken.has(p.name) ? `${p.name} (그 외)` : p.name }); if (!loose.has(p.name)) loose.set(p.name, new Set()); loose.get(p.name).add(fn ? fn.name : method); return id;
+    };
+    const home = place(e.fn, t.participants[0].id), at = new Map();
+    for (const s of t.steps) { s.from = s.parent ? at.get(s.parent) : home; s.to = place(s.fn, s.to, s.method, { fn: s.parent ? s.parent.fn : e.fn, at: s.from }); at.set(s, s.to); }
+    t.participants = [...parts.values()].map(b => (b.used ? { id: b.id, name: b.name, role: cut([b.role, [...b.used].join(", ")].filter(Boolean).join("\r\n"), 1000) } : b));
+    if (loose.size) this.notes.push(`어느 블록에도 넣지 않은 함수(원래 이름의 참여자로 그림): ${[...loose].map(([k, v]) => `${k}(${[...v].join(", ")})`).join(", ")}`);
+    if (inner.size) this.notes.push(`블록을 정하지 않아 부른 블록이 하는 일로 보고 그리지 않은 함수: ${[...inner].join(", ")}`);
+    return home;
   }
 
   // ── 활동 ──
@@ -114,7 +179,7 @@ class Drafter {
 // entries 로 받은 번호나 이름을 진입점으로 바꿉니다.
 function chosenEntries(project, want) {
   return want.map(w => {
-    const k = String(w).trim().toLowerCase(), hit = project.entries.find(e => e.id.toLowerCase() === k || e.label.toLowerCase() === k || `${e.fn.cls || e.fn.mod}.${e.fn.name}`.toLowerCase() === k) || project.entries.find(e => e.fn.name.toLowerCase() === k);
+    const k = String(w).trim().toLowerCase(), hit = project.entries.find(e => e.id.toLowerCase() === k || e.label.toLowerCase() === k || `${e.fn.cls || e.fn.mod}.${e.fn.name}`.toLowerCase() === k) || project.entries.find(e => e.fn.name.toLowerCase() === k) || project.startAt(k);
     if (!hit) throw new Error(`진입점을 찾지 못했습니다: ${w}\n사용 가능:\n${project.entries.slice(0, 30).map(describe).join("\n")}`);
     return hit;
   });
@@ -126,7 +191,8 @@ function draft(a) {
   if (!project.files.size) throw new Error("분석할 소스 파일이 없습니다. 지원 언어: Java, Kotlin, C#, Python, JavaScript, TypeScript, C, C++");
   if (!project.entries.length && types.some(t => t !== "class")) throw new Error("진입점을 찾지 못했습니다. class 다이어그램은 그릴 수 있습니다.");
 
-  const d = new Drafter(project), picked = want.length ? chosenEntries(project, want) : project.entries, max = Math.min(10, Math.max(1, Number(a.max_diagrams) || 3)), diagrams = [];
+  const skip = list(a.skip).length ? blocksOf([{ name: "skip", items: a.skip }])[0] : null, d = new Drafter(project, { skip, checks: a.all_checks === true || a.all_checks === "true" }), picked = want.length ? chosenEntries(project, want) : project.entries, blocks = blocksOf(a.blocks), max = blocks.length ? 10 : Math.min(10, Math.max(1, Number(a.max_diagrams) || 3)), diagrams = [];
+  if (blocks.length && !want.length) throw new Error("blocks 를 쓸 때는 entries 로 그릴 흐름을 고르세요. 여러 개를 넣으면 한 장에 차례로 담습니다.");
   let flows = picked;
   if (types.some(t => t === "sequence" || t === "activity") && flows.length > max) {
     if (!want.length) { // 고르지 않았으면 호출이 풍부한 기능부터
@@ -138,14 +204,25 @@ function draft(a) {
   for (const t of types) {
     if (t === "usecase") diagrams.push(...d.usecase(picked));
     else if (t === "class") diagrams.push(...d.classes(list(a.classes), want.length ? picked : null, detail));
+    else if (t === "sequence" && blocks.length) { const g = d.onePage(flows, blocks); if (g) diagrams.push(g); }
     else for (const e of flows) { const g = d[t](e); if (g) diagrams.push(g); }
   }
   if (!diagrams.length) throw new Error(`그릴 수 있는 다이어그램이 없습니다.\n- ${d.excluded.join("\n- ")}`);
+  if (d.gone) d.notes.push(`오류 검사만 하는 상자 ${d.gone}개를 그리지 않았습니다(성공했을 때 이어지는 흐름). 모두 그리려면 all_checks:true`);
+  if (d.skipped.size) d.notes.push(`skip 으로 뺀 호출: ${[...d.skipped].map(([k, n]) => `${k} ${n}번`).join(", ")}`);
+  const often = [...d.often].filter(([, x]) => x.n >= 4).sort((x, y) => y[1].n - x[1].n).slice(0, 10); if (often.length) d.notes.push(`여러 번 부르는 함수: ${often.map(([k, x]) => `${k} ${x.n}번${x.doc ? `(${cut(x.doc, 30)})` : ""}`).join(", ")}. 이 가운데 로그, 시각 읽기, 메모리 지우기처럼 흐름과 상관없는 것은 skip 에 넣어 다시 만들면 그림이 짧아집니다.`);
+  if (skip) { const all = [...project.files.values()].flatMap(p => p.functions.map(traits)), miss = skip.items.filter(i => !i.hit && !all.some(x => FIT.some(f => f(i.key, x)))).map(i => i.raw); if (miss.length) d.notes.push(`skip 에 적었지만 소스에서 찾지 못한 이름: ${miss.join(", ")}`); }
+  if (blocks.length) { // 이름을 잘못 적으면 조용히 빠지므로 알려 줍니다.
+    const all = [...project.files.values()].flatMap(p => p.functions.map(traits)), miss = blocks.flatMap(b => b.items.filter(i => !i.hit && !all.some(x => FIT.some(f => f(i.key, x)))).map(i => i.raw));
+    const idle = blocks.filter(b => !b.ever).map(b => b.name); if (idle.length && types.includes("sequence")) d.notes.push(`이 흐름에 나오지 않아 그리지 않은 블록: ${idle.join(", ")}`);
+    if (miss.length) d.notes.push(`blocks 에 적었지만 소스에서 찾지 못한 이름: ${miss.join(", ")}`);
+  }
   const names = new Map(); // 같은 이름의 다이어그램 구분
   for (const g of diagrams) { const base = `${TYPE_LABEL[g.type]} - ${g.name}`, n = (names.get(base) || 0) + 1; names.set(base, n); g.name = n > 1 ? `${base} (${n})` : base; }
 
   const spec = { project_root: a.project_root, model: text(a.model) || `${path.basename(project.root)} 분석`, diagrams }, result = check(spec);
   if (result.errors.length) throw new Error(`초안이 소스와 맞지 않습니다.\n- ${result.errors.slice(0, 10).join("\n- ")}`);
+  for (const g of diagrams) { const n = pages(g).length; if (n > 1) d.notes.push(`'${g.name}' 은 StarUML 화면(${PAGE}x${PAGE})에 다 들어가지 않아 그릴 때 ${n}장으로 나눕니다.`); }
   return { spec, notes: [...new Set(d.notes)], excluded: d.excluded };
 }
 
@@ -234,4 +311,4 @@ function report(r, id) {
   return out.join("\n");
 }
 
-module.exports = { draft, report, refine, summary, describe };
+module.exports = { DEEP, draft, report, refine, summary, describe };
