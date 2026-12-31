@@ -183,16 +183,18 @@ class Project {
   }
 
   // 라이브러리처럼 진입점 표시가 없으면, 아무도 부르지 않고 다른 모듈을 부르는 함수를 진입점으로 봅니다.
+  // 모듈이 하나뿐이면 그런 함수가 없으므로, 아무도 부르지 않는 공개 함수를 모두 봅니다.
   rootFunctions(known) {
-    const called = new Set(), scored = [];
+    const called = new Set(), scored = [], own = [];
     const all = [...this.files.values()].flatMap(p => p.functions.filter(f => !f.decl));
     for (const f of all) {
       const calls = this.callsOf(f);
       let out = 0;
       for (const c of calls) { if (c.fn && c.fn !== f) called.add(c.fn); if (c.key !== this.partOf(f).key) out++; }
-      if (out) scored.push({ f, out });
+      if (out) scored.push({ f, out }); else if (!(f.cls ? /(^|\s)(private|protected|internal)\s/ : /(^|\s)static\s/).test(f.header) && !/^_/.test(f.name)) own.push({ f, out: calls.length });
     }
-    return scored.filter(s => !called.has(s.f) && !s.f.nested && !known.some(k => k.fn === s.f))
+    const free = l => l.filter(s => !called.has(s.f) && !s.f.nested && !known.some(k => k.fn === s.f)), found = free(scored);
+    return (found.length || known.length ? found : free(own))
       .sort((a, b) => b.out - a.out).slice(0, 40)
       .map(({ f }) => ({ kind: "api", label: f.cls ? `${f.cls}.${f.name}` : f.name, fn: f, file: f.file, line: f.line, roles: [] }));
   }

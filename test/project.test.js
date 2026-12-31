@@ -79,3 +79,11 @@ test("C++: MFC 메시지 맵과 구형 Qt SLOT 을 화면 이벤트로 인식", 
     assert.deepEqual(p.trace(p.entries[1]).steps.map(s => `${s.toName}.${s.method}`), ["CLink.Close"]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+test("C: 파일이 하나뿐인 라이브러리는 공개 함수가 진입점", () => {
+  const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "onelib-"));
+  try {
+    fs.writeFileSync(path.join(dir, "sync.h"), "int Update(int a);\nint Create(void);\nint CreateWith(int p);\nint Version(void);\n");
+    fs.writeFileSync(path.join(dir, "sync.c"), "#include \"sync.h\"\nstatic int Check(int a)\n{\n    return a > 0;\n}\nstatic int OnTick(void *p)\n{\n    return Check(1);\n}\nint CreateWith(int p)\n{\n    return Check(p);\n}\nint Create(void)\n{\n    return CreateWith(1);\n}\nint Update(int a)\n{\n    if (Check(a)) {\n        return Check(a + 1);\n    }\n    return 0;\n}\nint Version(void)\n{\n    return 3;\n}\n");
+    const p = open(dir); assert.deepEqual(p.entries.map(e => `${e.kind} ${e.label}`), ["api Update", "api Create", "api Version"]); assert.deepEqual(p.trace(p.entries[1]).steps.map(s => s.method), ["CreateWith", "Check"]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
