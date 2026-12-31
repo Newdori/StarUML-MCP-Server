@@ -53,9 +53,18 @@ function attributes(project, p, c) {
   return [...out.values()];
 }
 
+// 열거형의 값
+function literals(p, c) {
+  const m = p.masked, out = []; if (c.kind !== "enum") return out;
+  if (c.lang === "python") { for (const x of m.slice(c.open, c.close).matchAll(/^([ \t]+)([A-Za-z]\w*)\s*=(?!=)/gm)) if (!c.methods.some(f => c.open + x.index > f.start && c.open + x.index < f.close)) out.push(x[2]); return out; }
+  let depth = 0, from = c.open + 1; const take = to => { const k = /^\s*(?:@\w+(?:\s*\([^)]*\))?\s*|\[[^\]]*\]\s*)*([A-Za-z_$][\w$]*)/.exec(m.slice(from, to)); if (k) out.push(k[1]); from = to + 1; };
+  for (let i = c.open + 1; i <= c.close; i++) { const ch = m[i]; if (i === c.close || (!depth && ch === ";")) { take(i); break; } if ("({[".includes(ch)) depth++; else if (")}]".includes(ch)) depth--; else if (ch === "," && !depth) take(i); }
+  return out;
+}
+
 function operations(p, c) {
-  const seen = new Set();
-  return c.methods.filter(f => !/^(__\w+__|constructor|~.*)$/.test(f.name) && f.name !== c.name && !/^(get|set|is)[A-Z]\w*$/.test(f.name + (f.decl || f.close - f.open > 80 ? "(" : ""))).filter(f => !seen.has(f.name) && seen.add(f.name)).map(f => ({
+  const seen = new Set(), values = new Set(literals(p, c)); // CREATED("c") 는 메서드가 아니라 값
+  return c.methods.filter(f => !values.has(f.name) && !/^(__\w+__|constructor|~.*)$/.test(f.name) && f.name !== c.name && !/^(get|set|is)[A-Z]\w*$/.test(f.name + (f.decl || f.close - f.open > 80 ? "(" : ""))).filter(f => !seen.has(f.name) && seen.add(f.name)).map(f => ({
     name: f.name, returns: f.ret, params: params(f), line: f.line, file: f.file,
     visibility: visibility(f.header.replace(/@\w+(\([^)]*\))?/g, ""), f.name, f.lang, c.kind === "interface" ? "public" : c.lang === "cpp" && f.file === c.file ? cppAccess(p, c, f.at) : null)
   }));
@@ -72,7 +81,7 @@ function build(project) {
   const items = [], byKey = new Map(), relations = [], seen = new Set();
   const add = (key, it) => { if (!byKey.has(key)) { it.id = `K${items.length + 1}`; items.push(it); byKey.set(key, it); } };
   for (const p of project.files.values()) {
-    for (const c of p.classes) add(`c:${c.name}`, { cls: c, p, name: c.name, kind: c.kind === "interface" ? "interface" : c.kind === "enum" ? "enum" : "class", source: `${c.file}:${c.line}`, file: c.file, attributes: attributes(project, p, c), operations: operations(p, c) });
+    for (const c of p.classes) add(`c:${c.name}`, { cls: c, p, name: c.name, kind: c.kind === "interface" ? "interface" : c.kind === "enum" ? "enum" : "class", source: `${c.file}:${c.line}`, file: c.file, attributes: attributes(project, p, c), operations: operations(p, c), literals: literals(p, c) });
     const free = p.functions.filter(f => !f.cls && !f.decl && !f.nested && f.name !== "__main__");
     if (free.length && !p.classes.some(c => c.name === p.mod)) add(`m:${p.file}`, { p, name: p.mod, kind: "module", source: `${p.file}:${free[0].line}`, file: p.file, free, attributes: [], operations: free.map(f => ({ name: f.name, returns: f.ret, params: params(f), line: f.line, file: f.file, visibility: /\bstatic\b/.test(f.header) && f.lang !== "java" || /^_/.test(f.name) ? "private" : "public" })) });
   }

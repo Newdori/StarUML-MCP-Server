@@ -2,6 +2,7 @@
 // 소스 정적 분석으로 다이어그램 정의의 초안을 만듭니다. 이름은 코드에 적힌 그대로이고,
 // MCP 클라이언트의 AI(Claude 등)는 번호와 새 이름만 보내 다듬습니다. 정의 전체를 다시 쓰게 하면 작은 모델은 중간에 망가뜨리기 때문입니다.
 const { open } = require("./analyzer/project");
+const { build, renumber } = require("./frames");
 const flow = require("./analyzer/flow"), classModel = require("./analyzer/model");
 const { TYPES, TYPE_LABEL, LIMIT } = require("./schema");
 const { check } = require("./validate");
@@ -33,7 +34,7 @@ class Drafter {
         links.push({ type: "association", from: actors.get(who).id, to: id, ...(e.roles.length ? { source: e.source } : { assumed: true }) });
       });
       const keys = [...b.keys];
-      return { type: "usecase", name: batches.length > 1 ? `${keys.slice(0, 2).join(", ")}${keys.length > 2 ? " 외" : ""}` : "전체", actors: [...actors.values()], usecases, links };
+      return { type: "usecase", boundary: cut(path.basename(this.project.root), 40), name: batches.length > 1 ? `${keys.slice(0, 2).join(", ")}${keys.length > 2 ? " 외" : ""}` : "전체", actors: [...actors.values()], usecases, links };
     });
   }
 
@@ -57,17 +58,18 @@ class Drafter {
     if (removed || t.truncated) this.notes.push(`시퀀스 '${e.label}': ${removed ? `한 장에 담기 위해 안쪽 호출 ${removed}개를 뺐습니다.` : "더 깊은 호출은 생략했습니다."}`);
     const used = parts(), people = t.participants.filter(p => used.has(p.id)), names = new Set(people.map(p => p.name));
     let who = e.roles[0] || ACTOR[e.kind]; if (names.has(who)) who += " (액터)";
-    const messages = [{ from: "actor", to: people[0].id, type: "request", text: e.label, source: e.source }], stack = [];
-    const close = level => { while (stack.length && stack[stack.length - 1].level >= level) { const s = stack.pop(); if (s.ret && s.from !== s.to) messages.push({ from: s.to, to: s.from, type: "return", text: s.ret, source: s.retSource }); } };
+    const messages = [{ from: "actor", to: people[0].id, type: "request", text: e.label, source: e.source }], paths = [[]], stack = [], within = new Map();
+    const pathOf = s => { if (!within.has(s)) within.set(s, [...(s.parent ? pathOf(s.parent) : []), ...s.guards.map(k => ({ kind: k.kind, text: cut(k.text, 30), other: k.other, key: `${s.parent ? s.parent.id : ""}:${k.chain}`, op: `${s.parent ? s.parent.id : ""}:${k.at}` }))]); return within.get(s); };
+    const close = level => { while (stack.length && stack[stack.length - 1].level >= level) { const s = stack.pop(); if (s.ret && s.from !== s.to) { messages.push({ from: s.to, to: s.from, type: "return", text: s.ret, source: s.retSource }); paths.push(pathOf(s)); } } };
     for (const s of t.steps) {
       close(s.level); if (!keep.has(s.id)) continue;
       const m = { from: s.from, to: s.to, type: "call", text: s.method, source: s.source };
-      if (s.args) m.args = s.args; if (s.branch) m.branch = cut(s.branch, 30); if (s.loop) m.loop = cut(s.loop, 30);
-      messages.push(m); stack.push(s);
+      if (s.args) m.args = s.args;
+      messages.push(m); paths.push(pathOf(s)); stack.push(s);
     }
     close(0);
     if (t.result.ret || e.kind === "http") messages.push({ from: people[0].id, to: "actor", type: "return", text: t.result.ret || "응답", source: t.result.retSource || e.source });
-    return { type: "sequence", name: e.label, participants: [{ id: "actor", name: who, kind: "actor" }, ...people.map(p => ({ id: p.id, name: p.name }))], messages };
+    return { type: "sequence", name: e.label, participants: [{ id: "actor", name: who, kind: "actor" }, ...people.map(p => ({ id: p.id, name: p.name }))], messages, frames: build(paths) };
   }
 
   // ── 활동 ──
@@ -101,7 +103,7 @@ class Drafter {
       const solid = rels.filter(r => r.type !== "dependency"), tied = new Set(solid.flatMap(r => [r.from, r.to]));
       return {
         type: "class", detail: d, name: d === "overview" ? "개략" : "상세",
-        classes: chosen.map(i => ({ id: i.id, name: i.name, kind: i.kind, source: i.source, ...(d === "overview" ? {} : { attributes: i.attributes.slice(0, 10).map(({ name, type, visibility }) => ({ name, type, visibility })), operations: first(i.operations).slice(0, 12).map(({ name, params, returns, visibility, file }) => ({ name, params, returns, visibility, ...(file && !i.source.startsWith(`${file}:`) ? { file } : {}) })) }) })),
+        classes: chosen.map(i => ({ id: i.id, name: i.name, kind: i.kind, source: i.source, ...(d === "overview" ? {} : { ...(i.literals && i.literals.length ? { literals: i.literals.slice(0, 15) } : {}), attributes: i.attributes.slice(0, 10).map(({ name, type, visibility }) => ({ name, type, visibility })), operations: first(i.operations).slice(0, 12).map(({ name, params, returns, visibility, file }) => ({ name, params, returns, visibility, ...(file && !i.source.startsWith(`${file}:`) ? { file } : {}) })) }) })),
         // 개략형은 의존 관계를 뺍니다. 그것 말고는 이어질 선이 없는 클래스만 예외입니다.
         relations: (d === "overview" ? rels.filter(r => r.type !== "dependency" || !tied.has(r.from) || !tied.has(r.to)) : rels).map(({ id, ...r }) => r)
       };
@@ -163,37 +165,55 @@ function handles(spec) {
   const name = (n, it, kind) => put(`${n}.${it.id}`, kind, () => it.name, v => { it.name = v; });
   spec.diagrams.forEach((g, i) => {
     const n = i + 1; put(`${n}.title`, "제목", () => g.name, v => { g.name = v; });
-    if (g.type === "usecase") { g.actors.forEach(x => name(n, x, "액터")); g.usecases.forEach(x => name(n, x, "유스케이스")); }
+    if (g.type === "usecase") { if (g.boundary) put(`${n}.boundary`, "시스템 경계", () => g.boundary, v => { g.boundary = v; }); g.actors.forEach(x => name(n, x, "액터")); g.usecases.forEach(x => name(n, x, "유스케이스")); }
     if (g.type === "activity") g.nodes.forEach(x => { if (x.kind === "action" || x.kind === "decision") name(n, x, x.kind === "action" ? "작업" : "분기"); });
     if (g.type === "sequence") {
       g.participants.filter(p => p.kind === "actor").forEach(x => name(n, x, "액터"));
-      g.messages.forEach((m, k) => { const id = `${n}.m${k + 1}`; if (m.branch) put(id, "조건", () => m.branch, v => { m.branch = v; }); if (m.loop) put(m.branch ? `${id}.loop` : id, "반복", () => m.loop, v => { m.loop = v; }); });
+      let f = 0; for (const x of g.frames || []) for (const o of x.operands) { put(`${n}.f${++f}`, x.type === "loop" ? "반복" : "조건", () => o.guard, v => { o.guard = v; }); Object.assign(out.get(`${n}.f${f}`), { frame: x, operand: o }); }
     }
   });
   return out;
 }
 // labels: {"1.m7": "선결제 주문"}, remove: ["1.m9", "2.u3"]. 없는 번호는 무시하고 알려 줍니다.
-function refine(source, labels, remove) {
+// notes: [{ target: "1.m3", text }], lanes: [{ name: "고객", items: ["2.A1"] }]
+function refine(source, labels, remove, { notes, lanes } = {}) {
   const spec = JSON.parse(JSON.stringify(source)), h = handles(spec), ignored = [];
   if (typeof labels === "string") { try { labels = JSON.parse(labels); } catch { labels = {}; ignored.push("labels (JSON 형식이 아님)"); } }
   const pairs = Array.isArray(labels) ? labels.filter(Boolean).map(l => [l.id, l.text || l.name]) : Object.entries(labels || {});
   for (const [id, v] of pairs) { const t = h.get(String(id).trim().toLowerCase()); if (t && text(v)) t.set(cut(text(v).replace(/\s+/g, " "), 45)); else ignored.push(String(id)); }
-  const drop = new Set(list(remove).map(x => String(x).trim().toLowerCase()));
+  const before = spec.diagrams.map(g => g.messages && [...g.messages]), drop = new Set(list(remove).map(x => String(x).trim().toLowerCase()));
   spec.diagrams.forEach((g, i) => {
     const gone = it => { const k = `${i + 1}.${it.id}`.toLowerCase(); return drop.has(k) && drop.delete(k); };
     if (g.type === "sequence") {
-      g.messages = g.messages.filter((m, k) => !drop.delete(`${i + 1}.m${k + 1}`));
+      const boxes = new Set([...drop].filter(k => k.startsWith(`${i + 1}.f`) && h.has(k) && drop.delete(k)).map(k => h.get(k).frame)); // 상자만 빼고 메시지는 남김
+      const keep = g.messages.map((m, k) => !drop.delete(`${i + 1}.m${k + 1}`)); g.messages = g.messages.filter((m, k) => keep[k]); g.frames = renumber((g.frames || []).filter(x => !boxes.has(x)), keep);
       const used = new Set(g.messages.flatMap(m => [m.from, m.to])); g.participants = g.participants.filter(p => used.has(p.id));
     } else if (g.type === "usecase") {
+      if (drop.delete(`${i + 1}.boundary`)) delete g.boundary;
       g.usecases = g.usecases.filter(u => !gone(u)); const ids = new Set([...g.usecases, ...g.actors].map(x => x.id)); g.links = g.links.filter(l => ids.has(l.from) && ids.has(l.to));
       g.actors = g.actors.filter(a => g.links.some(l => l.from === a.id || l.to === a.id));
     } else if (g.type === "class") { g.classes = g.classes.filter(c => !gone(c)); const ids = new Set(g.classes.map(c => c.id)); g.relations = g.relations.filter(r => ids.has(r.from) && ids.has(r.to)); }
   });
-  return { spec, ignored: [...ignored, ...drop] };
+  // 번호 "2.A1" 을 다이어그램과 항목으로 나눕니다. 메시지는 뺀 것이 있으면 번호를 다시 셉니다.
+  const locate = v => {
+    const k = /^\s*(\d+)(?:\.(\S+))?\s*$/.exec(String(v ?? "")), g = k && spec.diagrams[k[1] - 1]; if (!g) return null; if (!k[2]) return { g };
+    const id = k[2].toLowerCase(), m = /^m(\d+)$/.exec(id); if (m && g.type === "sequence") { const at = g.messages.indexOf(before[k[1] - 1][m[1] - 1]); return at < 0 ? null : { g, id: `m${at + 1}` }; }
+    const it = [g.nodes, g.classes, g.usecases, g.actors, g.participants].flatMap(l => l || []).find(x => x.id.toLowerCase() === id); return it ? { g, id: it.id, it } : null;
+  };
+  const items = v => { if (typeof v === "string") { try { v = JSON.parse(v); } catch { return []; } } return Array.isArray(v) ? v.filter(x => x && typeof x === "object") : []; };
+  for (const n of items(notes)) { const t = locate(n.target || n.id || "1"); if (t && text(n.text)) (t.g.notes ||= []).push({ ...(t.id ? { target: t.id } : {}), text: cut(text(n.text), 300) }); else ignored.push(`메모 ${n.target || n.id || ""}`.trim()); }
+  for (const l of items(lanes)) for (const v of list(l.items)) {
+    const t = locate(v); if (!t || t.g.type !== "activity" || !t.it || !text(l.name)) { ignored.push(`레인 ${v}`); continue; }
+    t.g.lanes ||= []; let lane = t.g.lanes.find(x => x.name === text(l.name)); if (!lane) t.g.lanes.push((lane = { id: `L${t.g.lanes.length + 1}`, name: cut(text(l.name), 30) })); t.it.lane = lane.id;
+    if (l.direction === "horizontal") t.g.lane_direction = "horizontal";
+  }
+  // 레인이 빠진 작업을 앞 작업의 레인에 넣으면 담당자가 틀린 그림이 되므로 알려 줍니다. 분기는 앞 작업을 따라가도 됩니다.
+  const missing = spec.diagrams.flatMap((g, i) => (g.lanes ? g.nodes.filter(n => n.kind === "action" && !n.lane).map(n => `${i + 1}.${n.id} ${n.name}`) : []));
+  return { spec, ignored: [...ignored, ...drop], missing };
 }
 
 const HOW = {
-  usecase: "유스케이스는 '주문을 취소한다' 같은 사용자 목표로, 액터는 역할 이름으로", sequence: "조건과 반복은 '선결제 주문'처럼 뜻이 통하는 말로(함수 이름은 바꿀 수 없음)",
+  usecase: "유스케이스는 '주문을 취소한다' 같은 사용자 목표로, 액터는 역할 이름으로", sequence: "조건과 반복(f 번호)은 '선결제 주문'처럼 뜻이 통하는 말로. 그림에서 alt·opt·loop 상자가 됨(함수 이름은 바꿀 수 없음)",
   activity: "작업은 '재고를 차감한다', 분기는 '선결제 주문인가?', 예외는 '예외: 주문 항목 없음'처럼", class: "클래스는 코드의 이름을 그대로 쓰므로 바꿀 것이 없음"
 };
 // 초안을 AI 에게 돌려줄 때의 문구. 정의(JSON) 대신 번호와 이름만 보여 줍니다.
@@ -203,13 +223,15 @@ function report(r, id) {
     const n = i + 1, who = new Map((g.participants || []).map(p => [p.id, p.name])); out.push(`[${n}] ${g.name}`);
     if (g.type === "sequence") {
       for (const t of h.values()) if (t.kind === "액터" && t.id.startsWith(`${n}.`)) out.push(`  ${t.id} 액터: ${t.get()}`);
-      g.messages.forEach((m, k) => out.push(`  ${n}.m${k + 1} ${who.get(m.from)} → ${who.get(m.to)}: ${m.type === "return" ? "응답 " : ""}${m.text}${m.branch ? ` | 조건: ${m.branch}` : ""}${m.loop ? ` | 반복${m.branch ? `(${n}.m${k + 1}.loop)` : ""}: ${m.loop}` : ""}`));
+      g.messages.forEach((m, k) => out.push(`  ${n}.m${k + 1} ${who.get(m.from)} → ${who.get(m.to)}: ${m.type === "return" ? "응답 " : ""}${m.text}`));
+      for (const t of h.values()) if (t.frame && t.id.startsWith(`${n}.`)) out.push(`  ${t.id} ${t.kind}(${t.frame.type}) m${t.operand.first}~m${t.operand.last}: ${t.get()}`);
     } else if (g.type === "class") out.push(`  ${g.classes.map(c => `${n}.${c.id} ${c.name}`).join(", ")}`);
     else for (const t of h.values()) if (t.kind !== "제목" && t.id.startsWith(`${n}.`)) out.push(`  ${t.id} ${t.kind}: ${t.get()}`);
   });
-  const sample = [...h.values()].find(t => t.kind !== "제목") || [...h.values()][0];
+  const sample = [...h.values()].find(t => !["제목", "시스템 경계"].includes(t.kind)) || [...h.values()][0];
   out.push("", `다음 단계: staruml_draw 를 draft_id="${id}" 로 부르면 StarUML 에 그려집니다. 이름이 코드 그대로인 항목은 labels 에 번호와 새 이름만 넣어 읽기 쉽게 바꾸세요. 예: labels={"${sample.id}": "새 이름"}`,
-    ...[...new Set(r.spec.diagrams.map(g => g.type))].map(t => `- ${HOW[t]}`), "- 필요 없는 항목은 remove 에 번호를 넣어 뺍니다. 예: remove=[\"1.m3\"]", "- .uml 파일을 직접 만들지 마세요. StarUML 에서 열리지 않거나 망가집니다.");
+    ...[...new Set(r.spec.diagrams.map(g => g.type))].map(t => `- ${HOW[t]}`), "- 필요 없는 항목은 remove 에 번호를 넣어 뺍니다. 예: remove=[\"1.m3\"]",
+    ...(r.spec.diagrams.some(g => g.type === "activity") ? ["- 활동은 lanes 로 담당자별 스윔레인을 만들 수 있습니다. 사용자가 담당자나 시스템별로 나눠 달라고 할 때 쓰세요."] : []), "- 설명이 필요한 곳에는 notes 로 메모를 붙입니다.", "- .uml 파일을 직접 만들지 마세요. StarUML 에서 열리지 않거나 망가집니다.");
   return out.join("\n");
 }
 

@@ -2,7 +2,7 @@
 // StarUML 5.0.2 연결. 엔진을 cscript 로 실행하고 이미지를 PNG 로 바꿉니다.
 const fs = require("fs"), os = require("os"), path = require("path"), zlib = require("zlib");
 const { execFile } = require("child_process");
-const { arrange } = require("./layout");
+const { arrange } = require("./layout"), { skeleton } = require("./frames"), { convert, needs } = require("./convert");
 
 const ENGINE = path.join(__dirname, "engine", "staruml5_draw.js");
 const WINDIR = process.env.SystemRoot || "C:\\Windows";
@@ -83,8 +83,20 @@ function headline(r) {
 
 function draw(a, { imageDir } = {}) {
   return exclusive(() => withTemp(async dir => {
-    const diagrams = a.diagrams.map((g, i) => ({ ...arrange(g), ...(imageDir ? { image: path.join(dir, `${i}.bmp`) } : {}) }));
-    const r = await run({ action: "draw", model: a.model, diagrams, ...(a.save_as ? { saveAs: a.save_as } : {}), ...(a.new_project ? { newProject: true } : {}) }, dir);
+    const diagrams = a.diagrams.map((x, i) => {
+      const g = { ...arrange(x), ...(imageDir ? { image: path.join(dir, `${i}.bmp`) } : {}) };
+      if (g.type === "sequence" && (g.frames.length || g.outline)) { g.skeleton = path.join(dir, `${i}.mfg`); fs.writeFileSync(g.skeleton, skeleton(g), "utf8"); }
+      return g;
+    });
+    const later = diagrams.some(needs), refs = path.join(dir, "refs.txt"), piece = path.join(dir, "model.mfg"), save = a.save_as ? { saveAs: a.save_as } : {};
+    let r = await run({ action: "draw", model: a.model, diagrams, ...save, ...(a.new_project ? { newProject: true } : {}), ...(later ? { later: piece, refs } : {}) }, dir);
+    const ids = later && fs.existsSync(refs) ? new Map(fs.readFileSync(refs, "utf16le").replace(/^\uFEFF/, "").split("\r\n").map(l => l.split("\t"))) : new Map();
+    if (ids.has("model")) { // 만드는 함수가 없는 도형은 그린 모델을 내보내 바꾼 뒤 다시 가져옵니다.
+      const fixed = path.join(dir, "fixed.mfg"); let more;
+      try { fs.writeFileSync(fixed, convert(fs.readFileSync(piece, "utf8"), diagrams, ids), "utf8"); more = { fragment: fixed }; } catch (e) { more = { reason: e.message }; }
+      const q = await run({ action: "swap", model: ids.get("model"), fresh: ids.get("fresh") === "1", ...save, ...more, diagrams: diagrams.flatMap((g, i) => (ids.has(`${i}.d.`) ? [{ guid: ids.get(`${i}.d.`), name: g.name, image: g.image }] : [])) }, dir);
+      r = { ok: r.ok && q.ok, text: [r.text, q.text].filter(Boolean).join("\n") };
+    }
     return imageDir ? { ...r, ...collectImages(r.text, imageDir) } : { ...r, images: [] };
   }));
 }

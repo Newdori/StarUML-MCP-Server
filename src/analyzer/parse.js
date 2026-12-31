@@ -74,7 +74,7 @@ function classHeader(header, lang) {
   // 매개변수 목록 안의 단어(object sender 등)를 클래스 선언으로 읽지 않도록 괄호 안을 지웁니다.
   let depth = 0;
   header = header.replace(/[^]/g, ch => { if (ch === ")") depth = Math.max(0, depth - 1); const r = depth && !/\s/.test(ch) ? " " : ch; if (ch === "(") depth++; return r; });
-  const word = { kotlin: "class|interface|object", java: "class|interface|enum|record", csharp: "class|interface|enum|struct|record", cpp: "class|struct" }[lang] || "class|interface";
+  const word = { kotlin: "enum|class|interface|object", java: "class|interface|enum|record", csharp: "class|interface|enum|struct|record", cpp: "enum|class|struct", ts: "class|interface|enum" }[lang] || "class|interface";
   const skip = lang === "cpp" ? "(?:__declspec\\s*\\(\\s*\\)\\s*|[A-Z][A-Z0-9_]{2,}\\s+(?=[A-Za-z_]\\w*\\s*(?:[:{]|final\\b|$)))?" : ""; // 내보내기 매크로
   const re = new RegExp(`\\b(${word})\\s+(?:class\\s+|struct\\s+)?${skip}([A-Za-z_$][\\w$]*)`, "g");
   let m, last = null;
@@ -308,7 +308,7 @@ function parsePython(src, m, file, mod) {
     const holder = [...classes].reverse().find(k => k.open < at && k.close > at && k.indent < ind) || null;
     if (c) {
       const supers = (c[4] || "").split(",").map(x => x.trim().split(".").pop()).filter(x => /^\w+$/.test(x));
-      classes.push({ kind: "class", name: c[2], supers, abstract: supers.includes("ABC") || supers.includes("Protocol"), file, lang: "python", mod, at: at + lines[i].indexOf(c[2], 5), header: lines[i], open: at + lines[i].length, close: bodyEnd(i, ind), indent: ind, methods: [] });
+      classes.push({ kind: supers.some(s => /^(Int|Str)?(Enum|Flag)$/.test(s)) ? "enum" : "class", name: c[2], supers, abstract: supers.includes("ABC") || supers.includes("Protocol"), file, lang: "python", mod, at: at + lines[i].indexOf(c[2], 5), header: lines[i], open: at + lines[i].length, close: bodyEnd(i, ind), indent: ind, methods: [] });
       continue;
     }
     const f = /^([ \t]*)(async\s+)?def\s+(\w+)\s*\(/.exec(lines[i]);

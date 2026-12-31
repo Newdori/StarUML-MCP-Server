@@ -1,8 +1,9 @@
 "use strict";
 // 다이어그램 정의가 실제 소스와 맞는지 검사합니다. 오류 문구는 AI가 읽고 고칠 수 있게 씁니다.
 const fs = require("fs"), path = require("path");
-const { TYPES, MSG, LINK, NODE, CLASS_KIND, RELATION, LIMIT } = require("./schema"), { isFullPath, HINT } = require("./paths");
+const { TYPES, MSG, FRAME, MULTI, LINK, NODE, CLASS_KIND, RELATION, LIMIT } = require("./schema"), { isFullPath, HINT } = require("./paths");
 
+const NAMELESS = ["start", "end", "merge", "fork", "join", "flowend"]; // 이름을 그리지 않는 노드
 const isStr = v => typeof v === "string" && v.trim() !== "";
 const word = w => new RegExp(`(^|[^\\p{L}\\p{N}_$])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}_$])`, "u");
 
@@ -44,6 +45,7 @@ function check(a) {
     if (!Array.isArray(items) || !items.length) { errors.push(`${where}: ${what} 가 비어 있습니다.`); return false; }
     const names = new Set();
     items.forEach((it, i) => {
+      if (it && what === "nodes" && NAMELESS.includes(it.kind) && !isStr(it.name)) it.name = it.kind;
       if (!it || !isStr(it.id) || !isStr(it.name)) { errors.push(`${where} ${what} ${i + 1}번: id 와 name 이 필요합니다.`); return; }
       if (map.has(it.id)) errors.push(`${where}: id '${it.id}' 가 중복됩니다.`);
       if (what !== "nodes" && names.has(it.name)) errors.push(`${where}: 이름 '${it.name}' 이 중복됩니다.`);
@@ -68,6 +70,8 @@ function check(a) {
         if (method && !/^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(name)) { errors.push(`${at}: call 과 async 의 text 는 메서드명 하나여야 합니다: ${m.text}`); return; }
         evidence(m, at, method ? name : "");
       });
+      if (g.frame !== undefined && !isStr(g.frame)) errors.push(`${w}: frame 은 이름(문자열)이어야 합니다.`);
+      if (g.frames !== undefined) checkFrames(g, w, errors);
     },
     usecase(g, w, map) {
       ids(g.actors, "actors", map, w);
@@ -76,9 +80,9 @@ function check(a) {
       g.links.forEach((k, i) => {
         const at = `${w} 관계 ${i + 1}`;
         if (!ends(k, map, at)) return;
-        const x = map.get(k.from).what, y = map.get(k.to).what;
+        const x = map.get(k.from).what, y = map.get(k.to).what, pack = [k.from, k.to].some(id => map.get(id).it.kind === "package");
         if (!LINK.includes(k.type)) errors.push(`${at}: type 은 ${LINK.join(", ")} 중 하나입니다.`);
-        else if (k.from === k.to || (k.type === "association" ? x === y : k.type === "generalization" ? x !== y : x !== "usecases" || y !== "usecases")) errors.push(`${at}: ${k.type} 로 이을 수 없는 대상입니다.`);
+        else if (k.from === k.to || (pack && k.type !== "dependency") || (k.type === "dependency" ? false : k.type === "association" ? x === y : k.type === "generalization" ? x !== y : x !== "usecases" || y !== "usecases")) errors.push(`${at}: ${k.type} 로 이을 수 없는 대상입니다.`);
         else evidence(k, at);
       });
       for (const [id, v] of map) if (!g.links.some(k => k && (k.from === id || k.to === id))) warnings.push(`${w}: '${v.it.name}' 에 연결된 관계가 없습니다.`);
@@ -92,11 +96,15 @@ function check(a) {
       g.nodes.forEach(n => {
         if (!n) return;
         if (!NODE.includes(n.kind)) errors.push(`${w} '${n.name}': kind 는 ${NODE.join(", ")} 중 하나입니다.`);
-        else if (n.kind === "action" || n.kind === "decision") evidence(n, `${w} '${n.name}'`);
+        else if (!NAMELESS.includes(n.kind)) evidence(n, `${w} '${n.name}'`);
       });
+      const lanes = new Set((Array.isArray(g.lanes) ? g.lanes : []).map(l => l && l.id));
+      if (g.lanes !== undefined && (!Array.isArray(g.lanes) || g.lanes.some(l => !l || !isStr(l.id) || !isStr(l.name)) || lanes.size !== g.lanes.length)) errors.push(`${w}: lanes 에는 서로 다른 id 와 name 이 필요합니다.`);
+      g.nodes.forEach(n => { if (n && n.lane !== undefined && !lanes.has(n.lane)) errors.push(`${w} '${n.name}': lane '${n.lane}' 이 lanes 에 없습니다.`); });
       if (!Array.isArray(g.flows) || !g.flows.length) { errors.push(`${w}: flows 가 비어 있습니다.`); return; }
       const good = g.flows.filter((k, i) => ends(k, map, `${w} 흐름 ${i + 1}`)), start = kinds("start")[0];
       kinds("decision").forEach(n => { const o = good.filter(k => k.from === n.id); if (o.length < 2) errors.push(`${w}: 분기 '${n.name}' 에서 나가는 흐름이 2개 이상이어야 합니다.`); else if (o.some(k => !isStr(k.guard))) errors.push(`${w}: 분기 '${n.name}' 에서 나가는 흐름마다 guard 가 필요합니다.`); });
+      for (const [kind, end, what] of [["fork", "from", "나가는"], ["join", "to", "들어오는"], ["merge", "to", "들어오는"]]) kinds(kind).forEach(n => { if (good.filter(k => k[end] === n.id).length < 2) errors.push(`${w}: ${kind} '${n.id}' 은 ${what} 흐름이 2개 이상이어야 합니다.`); });
       if (start) {
         const seen = new Set([start.id]), todo = [start.id];
         while (todo.length) { const id = todo.pop(); for (const k of good) if (k.from === id && !seen.has(k.to)) { seen.add(k.to); todo.push(k.to); } }
@@ -107,19 +115,35 @@ function check(a) {
       if (g.detail !== undefined && !["overview", "full"].includes(g.detail)) errors.push(`${w}: detail 은 overview 또는 full 입니다.`);
       if (!ids(g.classes, "classes", map, w)) return;
       limit(g.classes.length, LIMIT.classes, w, "클래스가");
+      const inner = new Map(), wired = new Set(), kindOf = id => map.get(id).it.kind || "class";
       g.classes.forEach(c => {
         if (!c || !isStr(c.name)) return;
         const at = `${w} 클래스 '${c.name}'`;
         if (c.kind !== undefined && !CLASS_KIND.includes(c.kind)) errors.push(`${at}: kind 는 ${CLASS_KIND.join(", ")} 중 하나입니다.`);
-        const L = evidence(c, at, c.kind === "module" ? "" : c.name.replace(/ \(\d+\)$/, ""));
+        for (const [list, what] of [[c.ports, "포트"], [c.parts, "구성 요소"]]) for (const p of list || []) {
+          if (!p || !isStr(p.id) || !isStr(p.name)) { errors.push(`${at}: ${what}마다 id 와 name 이 필요합니다.`); continue; }
+          if (map.has(p.id) || inner.has(p.id)) errors.push(`${w}: id '${p.id}' 가 중복됩니다.`);
+          inner.set(p.id, { cls: c.id, port: what === "포트" });
+        }
+        const L = evidence(c, at, ["module", "package", "subsystem", "object"].includes(c.kind) ? "" : c.name.replace(/ \(\d+\)$/, ""));
         if (!L) return;
+        for (const v of c.literals || []) if (!isStr(v) || !L.some(s => word(v).test(s))) errors.push(`${at}: 값 '${v}' 이 이 파일에 없습니다.`);
         // C++ 처럼 선언과 정의가 다른 파일이면 구성원의 file 을 봅니다.
-        for (const m of [...(c.attributes || []), ...(c.operations || [])]) if (!m || !isStr(m.name)) errors.push(`${at}: 이름 없는 구성원이 있습니다.`); else if (![L, m.file && lines(m.file)].some(t => t && t.some(s => word(m.name).test(s)))) errors.push(`${at}: '${m.name}' 이 이 파일에 없습니다.`);
+        for (const m of [...(c.attributes || []), ...(c.operations || []), ...(c.parts || [])]) if (!m || !isStr(m.name)) errors.push(`${at}: 이름 없는 구성원이 있습니다.`); else if (![L, m.file && lines(m.file)].some(t => t && t.some(s => word(m.name).test(s)))) errors.push(`${at}: '${m.name}' 이 이 파일에 없습니다.`);
       });
       (g.relations || []).forEach((k, i) => {
         const at = `${w} 관계 ${i + 1}`;
+        if (k && k.type === "connector") {
+          const p = inner.get(k.from), q = inner.get(k.to);
+          if (!p || !q || k.from === k.to || (p.port ? !q.port || p.cls === q.cls : q.port || p.cls !== q.cls)) { errors.push(`${at}: connector 는 서로 다른 클래스의 포트끼리, 또는 한 클래스의 parts 끼리 잇습니다.`); return; }
+          for (const id of [k.from, k.to]) if (inner.get(id).port) { if (wired.has(id)) errors.push(`${at}: 포트 '${id}' 에는 connector 를 하나만 이을 수 있습니다. 포트를 나누세요.`); wired.add(id); }
+          evidence(k, at); return;
+        }
         if (!ends(k, map, at)) return;
+        const kinds = [kindOf(k.from), kindOf(k.to)], solid = ["association", "aggregation", "composition"].includes(k.type);
+        if (k.via !== undefined && (!solid || !map.has(k.via) || kindOf(k.via) !== "class" || k.via === k.from || k.via === k.to)) { errors.push(`${at}: via 에는 연관 계열의 관계에서 두 끝이 아닌 다른 class 의 id 를 넣습니다.`); return; }
         if (!RELATION.includes(k.type)) errors.push(`${at}: type 은 ${RELATION.join(", ")} 중 하나입니다.`);
+        else if (k.type === "link" ? kinds.some(x => x !== "object") : k.type !== "dependency" && kinds.some(x => x === "object" || x === "package")) errors.push(`${at}: ${k.type} 로 이을 수 없는 대상입니다. link 는 object 끼리만, package 와 object 는 dependency 로 잇습니다.`);
         else evidence(k, at, k.type === "generalization" || k.type === "realization" ? map.get(k.to).it.name.replace(/ \(\d+\)$/, "") : "");
       });
     }
@@ -127,10 +151,36 @@ function check(a) {
   a.diagrams.forEach((g, d) => {
     if (!g || !isStr(g.name)) { errors.push(`다이어그램 ${d + 1}번: name 이 없습니다.`); return; }
     if (!TYPES.includes(g.type)) { errors.push(`${g.name}: type 은 ${TYPES.join(", ")} 중 하나입니다.`); return; }
-    CHECK[g.type](g, g.name, new Map());
+    const map = new Map(); CHECK[g.type](g, g.name, map);
+    if (g.notes !== undefined) checkNotes(g, g.name, map, errors);
   });
   outputs(a, errors);
   return done();
+}
+
+function checkNotes(g, w, map, errors) {
+  if (!Array.isArray(g.notes) || g.notes.length > 10) { errors.push(`${w}: notes 는 10개 이하의 배열이어야 합니다.`); return; }
+  g.notes.forEach((n, i) => {
+    if (!n || !isStr(n.text) || n.text.length > 300) errors.push(`${w} 메모 ${i + 1}: 300자 이하의 text 가 필요합니다.`);
+    else if (n.target !== undefined && !map.has(n.target) && !(g.type === "sequence" && /^m\d+$/.test(n.target) && g.messages && g.messages[n.target.slice(1) - 1])) errors.push(`${w} 메모 ${i + 1}: target '${n.target}' 이 없습니다.`);
+  });
+}
+// 상자끼리 어긋나게 겹치면 그릴 수 없습니다.
+function checkFrames(g, w, errors) {
+  if (!Array.isArray(g.frames)) { errors.push(`${w}: frames 는 배열이어야 합니다.`); return; }
+  const ok = [], n = g.messages.length;
+  g.frames.forEach((f, i) => {
+    const at = `${w} 상자 ${i + 1}`, ops = f && f.operands;
+    if (!f || !FRAME.includes(f.type)) { errors.push(`${at}: type 은 ${FRAME.join(", ")} 중 하나입니다.`); return; }
+    if (!Array.isArray(ops) || (MULTI.includes(f.type) ? ops.length < 2 : ops.length !== 1)) { errors.push(`${at}: operands 는 ${MULTI.includes(f.type) ? "둘 이상이어야" : "하나여야"} 합니다.`); return; }
+    if (ops.some(o => !o || !isStr(o.guard) || !Number.isInteger(o.first) || !Number.isInteger(o.last) || o.first < 1 || o.last > n || o.first > o.last)) { errors.push(`${at}: operands 마다 guard 와 1~${n} 사이의 first, last 가 있어야 합니다.`); return; }
+    if (ops.some((o, k) => k && o.first !== ops[k - 1].last + 1)) { errors.push(`${at}: 갈래의 메시지 번호가 이어져야 합니다.`); return; }
+    ok.push({ at, ops, a: ops[0].first, b: ops[ops.length - 1].last });
+  });
+  ok.forEach((x, i) => ok.slice(i + 1).forEach(y => {
+    const inside = (p, q) => q.ops.some(o => o.first <= p.a && p.b <= o.last);
+    if (!(x.b < y.a || y.b < x.a || inside(x, y) || inside(y, x))) errors.push(`${x.at} 와 ${y.at}: 범위가 어긋나게 겹칩니다. 하나가 다른 하나의 한 갈래 안에 들어가야 합니다.`);
+  }));
 }
 
 function outputs(a, errors) {

@@ -2,6 +2,7 @@
 // 다이어그램 자동 배치. 좌표는 모두 여기서 정하고 엔진은 그대로 그리기만 합니다.
 // 가독성 규칙: 선은 도형을 가로지르지 않고, 글자는 도형·선·다른 글자와 겹치지 않는 자리에 둡니다.
 
+const { framesOf, span } = require("./frames");
 const LABEL_H = 14;
 function textWidth(s) { let w = 0; for (const c of String(s)) w += c.charCodeAt(0) > 255 ? 13 : 7; return w; }
 const avg = a => a.reduce((s, x) => s + x, 0) / a.length;
@@ -58,7 +59,8 @@ function placeLabels(wants, lines, boxes) {
 }
 
 // ── 층 배치(활동, 클래스) ───────────────────────────────────────────────
-function layered(nodes, edges, { gapX, gapY, merge }) {
+// lanes: 스윔레인마다 최소 폭. 노드의 lane 은 그 안에서의 번호이고, 레인은 왼쪽부터 놓습니다.
+function layered(nodes, edges, { gapX, gapY, merge, lanes }) {
   const N = new Map(nodes.map(n => [n.id, { extra: 0, ...n, out: [], in: [], rank: 0 }]));
   const E = edges.map((e, i) => ({ i, a: N.get(e.from), b: N.get(e.to), back: false })).filter(e => e.a && e.b && e.a !== e.b);
   E.forEach(e => { e.a.out.push(e); e.b.in.push(e); });
@@ -79,7 +81,7 @@ function layered(nodes, edges, { gapX, gapY, merge }) {
   linked.sort((a, b) => a.rank - b.rank).forEach(put);
   for (const e of E) { // 긴 선과 되돌아가는 선이 지나갈 자리
     e.chain = [];
-    const slot = (r, beside) => { const d = { dummy: true, w: 14, h: 0, extra: 0, rank: r, beside }; e.chain.push(d); put(d); };
+    const slot = (r, beside) => { const d = { dummy: true, w: 14, h: 0, extra: 0, rank: r, beside, lane: (beside || e.b).lane }; e.chain.push(d); put(d); };
     if (e.back) for (let r = e.a.rank; r >= e.b.rank; r--) slot(r, r === e.a.rank ? e.a : r === e.b.rank ? e.b : null);
     else for (let r = e.a.rank + 1; r < e.b.rank; r++) slot(r, null);
     const seq = e.back ? e.chain : [e.a, ...e.chain, e.b];
@@ -87,7 +89,7 @@ function layered(nodes, edges, { gapX, gapY, merge }) {
   }
   const index = () => rows.forEach(r => r.forEach((n, i) => { n.pos = i; }));
   // 되돌아가는 선은 도형 바로 왼쪽으로 지나가게 합니다(오른쪽은 조건 글자 자리).
-  const besides = () => rows.forEach((r, k) => { const d = r.filter(n => n.beside); if (!d.length) return; const rest = r.filter(n => !n.beside); d.forEach(n => rest.splice(rest.indexOf(n.beside), 0, n)); rows[k] = rest; });
+  const besides = () => rows.forEach((r, k) => { const d = r.filter(n => n.beside); if (!d.length) return; const rest = r.filter(n => !n.beside); d.forEach(n => rest.splice(rest.indexOf(n.beside), 0, n)); rows[k] = rest; }) || (lanes && rows.forEach(r => r.sort((a, b) => a.lane - b.lane)));
   const crossings = () => {
     let c = 0;
     for (let r = 0; r + 1 < rows.length; r++) {
@@ -110,15 +112,30 @@ function layered(nodes, edges, { gapX, gapY, merge }) {
   }
   best.forEach((r, i) => { rows[i] = r; }); index();
 
-  const setX = (r, want) => { place(rows[r], rows[r].map(want), gapX, ext).forEach((x, i) => { rows[r][i].x = x; }); };
+  let edge = 20; const LANE_PAD = 18;
+  const bounds = (lanes || []).map((min, l) => { const w = Math.max(min, ...rows.map(r => { const p = r.filter(n => n.lane === l); return p.reduce((s, n) => s + n.w + n.extra, 0) + gapX * Math.max(0, p.length - 1) + 2 * LANE_PAD; })); return [edge, edge += R(w)]; });
+  const setX = (r, want) => {
+    if (!lanes) { place(rows[r], rows[r].map(want), gapX, ext).forEach((x, i) => { rows[r][i].x = x; }); return; }
+    bounds.forEach(([a, b], l) => {
+      const p = rows[r].filter(n => n.lane === l), x = place(p, p.map(want), gapX, ext); let lo = a + LANE_PAD, hi = b - LANE_PAD;
+      p.forEach((n, i) => { x[i] = Math.max(x[i], lo + ext(n)[0]); lo = x[i] + ext(n)[1] + gapX; });
+      for (let i = p.length - 1; i >= 0; i--) { x[i] = Math.min(x[i], hi - ext(p[i])[1]); hi = x[i] - ext(p[i])[0] - gapX; p[i].x = x[i]; }
+    });
+  };
   rows.forEach((_, r) => setX(r, n => n.pos * 10));
+  // 레인이 있으면 같은 레인의 이웃에만 맞춥니다. 이웃이 모두 다른 레인이면 레인 가운데에 둡니다.
+  const pull = (n, m) => { if (!lanes) return m.length ? avg(m.map(x => x.x)) : n.x; m = m.filter(x => x.lane === n.lane); return m.length ? avg(m.map(x => x.x)) : (bounds[n.lane][0] + bounds[n.lane][1]) / 2; };
   for (let t = 0; t < 24; t++) {
     const order = rows.map((_, i) => i); if (t % 2) order.reverse();
-    for (const r of order) setX(r, n => { const m = near.get(n) || []; return m.length ? avg(m.map(x => x.x)) : n.x; });
+    for (const r of order) setX(r, n => pull(n, near.get(n) || []));
   }
-  for (let r = 1; r < rows.length; r++) setX(r, n => { const m = (near.get(n) || []).filter(x => x.rank === r - 1); return m.length ? avg(m.map(x => x.x)) : n.x; });
+  for (let r = lanes ? rows.length : 1; r < rows.length; r++) setX(r, n => pull(n, (near.get(n) || []).filter(x => x.rank === r - 1)));
   const all = rows.flat(), minX = all.length ? Math.min(...all.map(n => n.x - n.w / 2)) : 0;
-  all.forEach(n => { n.x = R(n.x + 40 - minX); });
+  all.forEach(n => { n.x = R(lanes ? n.x : n.x + 40 - minX); });
+  for (const n of linked) if (n.bar) { // 막대는 이어지는 흐름을 모두 덮을 만큼 늘립니다. 레인을 넘어가도 됩니다.
+    let half = Math.max(24, ...(near.get(n) || []).map(m => Math.abs(m.x - n.x))) + 16; for (const m of rows[n.rank]) if (m !== n) half = Math.min(half, Math.abs(m.x - n.x) - m.w / 2 - 16);
+    n.w = 2 * R(Math.max(24, half));
+  }
 
   // 선이 도형의 위·아래 변에 붙는 위치. 여러 선이면 폭을 나누어 씁니다.
   const nextOf = e => e.chain[0] || e.b, prevOf = e => e.chain[e.chain.length - 1] || e.a;
@@ -132,27 +149,28 @@ function layered(nodes, edges, { gapX, gapY, merge }) {
     }
     const spread = (list, key, other) => {
       list = list.filter(e => !e.side); list.sort((a, b) => other(a).x - other(b).x);
+      if (n.bar) { list.forEach(e => { e[key] = R(Math.max(n.x - n.w / 2 + 6, Math.min(n.x + n.w / 2 - 6, other(e).x))); }); return; }
       const span = Math.min(n.w * 0.7, (list.length - 1) * (n.diamond ? 8 : 26));
       list.forEach((e, i) => { e[key] = R(list.length === 1 ? n.x : n.x - span / 2 + (span * i) / (list.length - 1)); });
     };
     spread(outs, "pa", nextOf);
-    if (merge) ins.forEach(e => { e.pb = n.x; }); else spread(ins, "pb", prevOf);
+    if (merge && !n.bar) ins.forEach(e => { e.pb = n.x; }); else spread(ins, "pb", prevOf);
   }
   // 살짝 어긋난 선은 곧게 폅니다.
   for (const e of E) if (!e.back && !e.side && !e.chain.length && Math.abs(e.pa - e.pb) < 16 && !e.a.diamond && !merge) e.pb = e.b.in.filter(x => !x.back).length === 1 ? e.pa : e.pb;
 
   // 층 사이 통로에서 가로로 움직이는 구간을 서로 다른 높이에 배정
-  const lanes = rows.map(() => []);
+  const corridor = rows.map(() => []);
   for (const e of E) {
     const seq = e.back ? [...e.chain].reverse() : [e.a, ...e.chain, e.b]; e.jogs = [];
     for (let k = 1; k < seq.length; k++) {
       const x1 = k === 1 && !e.back ? (e.side ? nextOf(e).x : e.pa) : seq[k - 1].x, x2 = k === seq.length - 1 && !e.back ? e.pb : seq[k].x;
-      const j = { x1: e.side && k === 1 && seq.length === 2 ? e.pb : x1, x2, r: seq[k - 1].rank, group: merge && k === seq.length - 1 && !e.back ? e.b : e, lane: 0 };
+      const j = { x1: e.side && k === 1 && seq.length === 2 ? e.pb : x1, x2, r: seq[k - 1].rank, group: merge && !e.b.bar && k === seq.length - 1 && !e.back ? e.b : e, lane: 0 };
       if (e.side && k === 1) j.x1 = seq.length === 2 ? e.pb : seq[1].x;
-      e.jogs.push(j); if (Math.abs(j.x1 - j.x2) > 1) lanes[j.r].push(j);
+      e.jogs.push(j); if (Math.abs(j.x1 - j.x2) > 1) corridor[j.r].push(j);
     }
   }
-  const used = lanes.map(list => {
+  const used = corridor.map(list => {
     const tracks = [];
     list.sort((a, b) => Math.abs(a.x1 - a.x2) - Math.abs(b.x1 - b.x2));
     for (const j of list) {
@@ -162,11 +180,11 @@ function layered(nodes, edges, { gapX, gapY, merge }) {
     }
     return tracks.length;
   });
-  let y = 40; const bottom = [], high = [];
+  let y = lanes ? 70 : 40; const bottom = [], high = [];
   rows.forEach((r, i) => { const h = Math.max(20, ...r.map(n => n.h)); r.forEach(n => { n.y = R(y + h / 2); }); bottom.push(y + h); high.push(Math.max(gapY, 30 + 16 * used[i])); y += h + high[i]; });
   const laneY = j => R(bottom[j.r] + high[j.r] / 2 + (j.lane - (used[j.r] - 1) / 2) * 16);
 
-  const lines = edges.map(() => null);
+  const end = bottom.length ? bottom[bottom.length - 1] : y, lines = edges.map(() => null);
   for (const e of E) {
     let pts;
     if (e.back) {
@@ -182,7 +200,7 @@ function layered(nodes, edges, { gapX, gapY, merge }) {
   }
   let x = 40, h = 0; // 관계가 없는 도형은 아래에 줄지어 놓기
   for (const n of alone) { if (x > 40 && x + n.w > 1200) { x = 40; y += h + gapY; h = 0; } n.x = R(x + n.w / 2); n.y = R(y + n.h / 2); x += n.w + n.extra + gapX; h = Math.max(h, n.h); }
-  return { box: new Map([...N.values()].map(n => [n.id, { x: R(n.x - n.w / 2), y: R(n.y - n.h / 2), w: n.w, h: n.h }])), lines };
+  return { box: new Map([...N.values()].map(n => [n.id, { x: R(n.x - n.w / 2), y: R(n.y - n.h / 2), w: n.w, h: n.h }])), lines, bounds, end };
 }
 function simplify(pts) {
   const out = [];
@@ -198,32 +216,101 @@ const guardText = g => `[ ${g} ]`;
 // 라벨 자리가 없으면 간격을 넓혀 다시 배치합니다.
 function tryGaps(make) { let best = null; for (const k of [1, 1.35, 1.8]) { const r = make(k); if (!best || r.worst < best.worst) best = r; if (!r.worst) break; } return best.g; }
 
+// 레인을 적지 않은 노드는 앞 노드와, 앞이 없으면 뒤 노드와 같은 레인에 둡니다.
+function lanesOf(g) {
+  const at = new Map((g.lanes || []).map((l, i) => [l.id, i])), lane = new Map(g.nodes.filter(n => at.has(n.lane)).map(n => [n.id, at.get(n.lane)]));
+  for (const [a, b] of [["from", "to"], ["to", "from"]]) for (let t = 0; t < g.nodes.length; t++) for (const f of g.flows) if (lane.has(f[a]) && !lane.has(f[b])) lane.set(f[b], lane.get(f[a]));
+  return id => lane.get(id) || 0;
+}
+const rim = b => [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h], [b.x, b.y]]; // 테두리
 function activity(g) {
-  const size = n => (n.kind === "start" || n.kind === "end" ? { w: 26, h: 26 } : n.kind === "decision" ? { w: 26, h: 26, extra: textWidth(n.name) + 14, diamond: true } : { w: Math.max(100, textWidth(n.name) + 34), h: 26 });
+  const lanes = g.lanes && g.lanes.length ? g.lanes : null, across = Boolean(lanes && g.lane_direction === "horizontal"), laneOf = lanesOf(g);
+  // 흐름이 위에서 아래로 간다고 보고 잰 크기. 가로 스윔레인은 배치한 뒤 가로와 세로를 바꿉니다.
+  const size = n => {
+    const t = textWidth(n.name || "");
+    if (["start", "end", "flowend"].includes(n.kind)) return { w: 26, h: 26 };
+    if (n.kind === "merge") return { w: 26, h: 26, diamond: true };
+    if (n.kind === "decision") return across ? { w: 26, h: 2 * (t + 14), extra: 18, diamond: true } : { w: 26, h: 26, extra: t + 14, diamond: true };
+    if (n.kind === "fork" || n.kind === "join") return { w: 80, h: 6, bar: true };
+    const w = Math.max(100, t + (n.kind === "send" || n.kind === "receive" ? 60 : 34)), h = n.kind === "sub" ? 40 : 26; return across ? { w: h, h: w } : { w, h };
+  };
+  const turn = p => (across ? [p[1], p[0]] : p);
   return tryGaps(k => {
-    const { box, lines } = layered(g.nodes.map(n => ({ id: n.id, ...size(n) })), g.flows, { gapX: 34 * k, gapY: 44 * k, merge: true });
-    const nodes = g.nodes.map(n => { const b = box.get(n.id); return { ...n, ...b, ...(n.kind === "decision" ? { text: { x: b.x + b.w + 3, y: b.y - 6, w: textWidth(n.name) + 6, h: 15 } } : {}) }; });
-    const wants = g.flows.flatMap((f, i) => (f.guard && lines[i] ? [{ line: i, text: guardText(f.guard), from: "start" }] : []));
-    const { out, worst } = placeLabels(wants, lines.map(l => l || []), [...nodes, ...nodes.filter(n => n.text).map(n => n.text)]);
-    return { worst, g: { ...g, nodes, flows: g.flows.map((f, i) => ({ ...f, points: lines[i] || [], label: out[wants.findIndex(w => w.line === i)] || null })) } };
+    const L = layered(g.nodes.map(n => ({ id: n.id, lane: laneOf(n.id), ...size(n) })), g.flows, { gapX: (across ? 48 : 34) * k, gapY: 44 * k, merge: true, ...(lanes ? { lanes: lanes.map(l => Math.max(across ? 70 : 140, textWidth(l.name) + 30)) } : {}) });
+    const nodes = g.nodes.map(n => {
+      const c = L.box.get(n.id), b = across ? { x: c.y, y: c.x, w: c.h, h: c.w } : c;
+      if (n.kind !== "decision") return { ...n, ...b };
+      if (across) { b.x += b.w / 2 - 13; b.w = 26; }
+      return { ...n, ...b, text: { x: across ? b.x + 19 : b.x + b.w + 3, y: across ? b.y + b.h + 2 : b.y - 6, w: textWidth(n.name) + 6, h: 15 } };
+    });
+    const areas = lanes ? L.bounds.map(([a, b], i) => ({ name: lanes[i].name, ...(across ? { x: 20, y: a, w: L.end + 10, h: b - a } : { x: a, y: 20, w: b - a, h: L.end + 10 }) })) : null;
+    const lines = L.lines.map(l => l && l.map(turn)), wants = g.flows.flatMap((f, i) => (f.guard && lines[i] ? [{ line: i, text: guardText(f.guard), from: "start" }] : []));
+    const { out, worst } = placeLabels(wants, [...lines.map(l => l || []), ...(areas || []).map(rim)], [...nodes, ...nodes.filter(n => n.text).map(n => n.text)]);
+    return { worst, g: { ...g, nodes, ...(areas ? { lanes: areas, across } : {}), flows: g.flows.map((f, i) => ({ ...f, points: lines[i] || [], label: out[wants.findIndex(w => w.line === i)] || null })) } };
   });
 }
 
+const PACK = ["package", "subsystem", "object"];
+// 선이 도형을 벗어나는 점
+function exit(pts, b) {
+  for (let i = 1; i < pts.length; i++) {
+    const [px, py] = pts[i - 1], [qx, qy] = pts[i]; if (qx > b.x && qx < b.x + b.w && qy > b.y && qy < b.y + b.h) continue;
+    return { at: px === qx ? [px, qy > py ? b.y + b.h : b.y] : [qx > px ? b.x + b.w : b.x, py], rest: pts.slice(i) };
+  }
+  return { at: pts[0], rest: [] };
+}
+function middle(pts) { // 선의 길이로 잰 가운데
+  const S = segments(pts), half = S.reduce((s, [p, q]) => s + Math.hypot(q[0] - p[0], q[1] - p[1]), 0) / 2; let run = 0;
+  for (const [p, q] of S) { const len = Math.hypot(q[0] - p[0], q[1] - p[1]); if (run + len >= half) { const t = (half - run) / len; return { p: [R(p[0] + (q[0] - p[0]) * t), R(p[1] + (q[1] - p[1]) * t)], flat: p[1] === q[1] }; } run += len; }
+  return { p: pts[0], flat: false };
+}
 function classes(g) {
-  const full = g.detail !== "overview", rel = g.relations || [], up = r => r.type === "generalization" || r.type === "realization";
-  const sig = o => `+${o.name}(${o.params || ""})${o.returns ? ": " + o.returns : ""}`, attr = a => `+${a.name}${a.type ? ": " + a.type : ""}`;
+  const full = g.detail !== "overview", rel = g.relations || [], up = r => r.type === "generalization" || r.type === "realization", wire = r => r.type === "connector";
+  const sig = o => `+${o.name}(${o.params || ""})${o.returns ? ": " + o.returns : ""}`, attr = a => `+${a.name}${a.type ? ": " + a.type : ""}`, partText = p => `${p.name}${p.type ? ": " + p.type : ""}`;
+  const owner = new Map(g.classes.flatMap(c => [...(c.ports || []), ...(c.parts || [])].map(p => [p.id, c.id]))), PART = 40;
+  const inside = c => rel.filter(r => wire(r) && owner.get(r.from) === c.id && owner.get(r.to) === c.id), order = c => new Map((c.parts || []).map((p, i) => [p.id, i])), partW = p => Math.max(90, textWidth(partText(p)) + 24);
+  const gapOf = c => Math.max(60, ...inside(c).map(r => textWidth(r.label || "") + 24)); // 사이에 연결선 이름이 들어갈 폭
+  const detour = c => { const o = order(c); return inside(c).filter(r => Math.abs(o.get(r.from) - o.get(r.to)) > 1); };
   const items = g.classes.map(c => {
-    const at = full ? c.attributes || [] : [], op = full ? c.operations || [] : [];
-    return { id: c.id, w: Math.max(110, textWidth(c.name) + 40, ...at.map(a => textWidth(attr(a)) + 16), ...op.map(o => textWidth(sig(o)) + 16)), h: (c.kind === "class" ? 26 : 38) + (full ? 16 + 13 * (at.length + op.length) : 0) };
+    const at = !full ? [] : c.kind === "enum" ? (c.literals || []).map(name => ({ name })) : c.attributes || [], op = full ? c.operations || [] : [], parts = c.parts || [], known = new Set(at.map(a => a.name)), more = at.length ? parts.filter(p => !known.has(p.name)) : [];
+    const row = parts.reduce((s, p) => s + partW(p), 0) + gapOf(c) * Math.max(0, parts.length - 1) + 40;
+    return { id: c.id, extra: Math.max(0, ...(c.ports || []).filter(p => !rel.some(r => r.from === p.id || r.to === p.id)).map(p => textWidth(p.name) + 14)), w: Math.max(110, textWidth(c.name) + 40, parts.length ? row : 0, 40 * ((c.ports || []).length + 1), ...[...at, ...more].map(a => textWidth(attr(a)) + 16), ...op.map(o => textWidth(sig(o)) + 16)),
+      h: PACK.includes(c.kind) ? 50 : (c.kind === undefined || c.kind === "class" ? 26 : 38) + (full ? 16 + 13 * (at.length + more.length + op.length) : 0) + (parts.length ? PART + 34 + 14 * detour(c).length : 0) };
   });
+  // 연관 클래스는 연관의 시작 쪽 바로 아래층에 놓이도록 보이지 않는 선을 하나 더 넣습니다.
+  const vias = rel.map((r, i) => ({ r, i })).filter(x => x.r.via), ends = r => (wire(r) ? { from: owner.get(r.from), to: owner.get(r.to) } : up(r) ? { from: r.to, to: r.from } : r);
   return tryGaps(k => {
     // 상위 클래스가 위로 오도록 상속·실현은 방향을 뒤집어 배치합니다.
-    const { box, lines } = layered(items, rel.map(r => (up(r) ? { from: r.to, to: r.from } : r)), { gapX: 40 * k, gapY: 60 * k, merge: false });
+    const { box, lines: all } = layered(items, [...rel.map(ends), ...vias.map(x => ({ from: x.r.from, to: x.r.via }))], { gapX: 40 * k, gapY: 60 * k, merge: false }), lines = all.slice(0, rel.length);
     lines.forEach((l, i) => { if (l && up(rel[i])) l.reverse(); });
-    const cls = g.classes.map(c => ({ ...c, ...box.get(c.id) })), wants = [];
-    rel.forEach((r, i) => { if (!lines[i] || up(r) || r.type === "dependency") return; if (r.label) wants.push({ line: i, key: "label", text: `-${r.label}`, from: "end" }); if (r.multiplicity) wants.push({ line: i, key: "mult", text: r.multiplicity, from: "end" }); });
-    const { out, worst } = placeLabels(wants, lines.map(l => l || []), cls), at = (i, key) => out[wants.findIndex(w => w.line === i && w.key === key)] || null;
-    return { worst, g: { ...g, classes: cls, relations: rel.map((r, i) => ({ ...r, points: lines[i] || [], labelAt: at(i, "label"), multAt: at(i, "mult") })) } };
+    const ports = new Map(), put = (id, [x, y]) => ports.set(id, { x: R(x) - 7, y: R(y) - 7, w: 15, h: 15 });
+    const cls = g.classes.map(c => {
+      const b = box.get(c.id), parts = c.parts || [], deep = 14 * detour(c).length; let x = b.x + (b.w - parts.reduce((s, p) => s + partW(p), 0) - gapOf(c) * Math.max(0, parts.length - 1)) / 2;
+      const P = parts.map(p => { const q = { ...p, text: partText(p), x: R(x), y: b.y + b.h - PART - 14 - deep, w: partW(p), h: PART }; x += q.w + gapOf(c); return q; }), o = order(c); let low = 0;
+      for (const r of inside(c)) {
+        const [p, q] = [r.from, r.to].map(id => P[o.get(id)]), mid = q0 => q0.y + PART / 2, right = p.x < q.x, i = rel.indexOf(r);
+        lines[i] = Math.abs(o.get(r.from) - o.get(r.to)) === 1 ? [[right ? p.x + p.w : p.x, mid(p)], [right ? q.x : q.x + q.w, mid(q)]] : [[p.x + p.w / 2, p.y + PART], [p.x + p.w / 2, p.y + PART + 12 * ++low], [q.x + q.w / 2, p.y + PART + 12 * low], [q.x + q.w / 2, q.y + PART]];
+        lines[i] = lines[i].map(z => z.map(R));
+      }
+      return { ...c, ...b, ...(parts.length ? { parts: P } : {}) };
+    });
+    rel.forEach((r, i) => { // 포트는 연결선이 클래스를 벗어나는 자리에 둡니다.
+      if (!wire(r) || owner.get(r.from) === owner.get(r.to) || !lines[i]) return;
+      const a = exit(lines[i], box.get(owner.get(r.from))), b = exit([a.at, ...a.rest].reverse(), box.get(owner.get(r.to))); put(r.from, a.at); put(r.to, b.at); lines[i] = simplify([b.at, ...b.rest].reverse());
+    });
+    for (const c of cls) if (c.ports) { let n = 0; c.ports = c.ports.map(p => { if (!ports.has(p.id)) put(p.id, [c.x + c.w, c.y + 22 + 26 * n++]); return { ...p, ...ports.get(p.id) }; }); }
+    const via = new Map(vias.map(x => { const b = box.get(x.r.via), m = middle(lines[x.i]), c = [R(b.x + b.w / 2), R(b.y + b.h / 2)]; return [x.i, m.flat ? [m.p, [m.p[0], m.p[1] + 14], [c[0], m.p[1] + 14], c] : [m.p, [c[0], m.p[1]], c]]; }));
+    const P = cls.flatMap(c => c.ports || []), segs = [...lines, ...via.values()].flatMap(l => segments(l || []));
+    const names = P.map(p => {
+      const w = textWidth(p.name), c = cls.find(q => q.id === owner.get(p.id)), side = p.y + 7 > c.y && p.y + 7 < c.y + c.h, y = side ? p.y - 14 : p.y + 7 === c.y ? p.y - 8 : p.y + 9;
+      const at = [p.x + 18, p.x - w - 3].map(x => ({ x, y, w, h: LABEL_H })), bad = r => segs.filter(s => crosses(s[0], s[1], r)).length + cls.filter(q => hit(r, q)).length; return bad(at[1]) < bad(at[0]) ? at[1] : at[0];
+    });
+    P.forEach((p, i) => { p.nameAt = [names[i].x + names[i].w / 2, names[i].y + LABEL_H / 2]; });
+    const wants = [];
+    rel.forEach((r, i) => { if (!lines[i] || up(r) || r.type === "dependency") return; if (r.label) wants.push({ line: i, key: "label", text: wire(r) || r.type === "link" ? r.label : `-${r.label}`, from: wire(r) || r.type === "link" ? "mid" : "end" }); if (r.multiplicity) wants.push({ line: i, key: "mult", text: r.multiplicity, from: "end" }); });
+    const solid = cls.filter(c => !rel.some(r => wire(r) && owner.get(r.from) === c.id && owner.get(r.to) === c.id));
+    const { out, worst } = placeLabels(wants, [...lines.map(l => l || []), ...via.values()], [...solid, ...cls.flatMap(c => c.parts || []), ...P, ...names]), at = (i, key) => out[wants.findIndex(w => w.line === i && w.key === key)] || null;
+    return { worst, g: { ...g, classes: cls, relations: rel.map((r, i) => ({ ...r, points: lines[i] || [], labelAt: at(i, "label"), multAt: at(i, "mult"), ...(via.has(i) ? { viaPoints: via.get(i) } : {}) })) } };
   });
 }
 
@@ -251,6 +338,7 @@ function usecase(g) {
     const lift = Math.max(0, 60 - Math.min(...y.values())); y.forEach((v, id) => y.set(id, R(v + lift)));
     const boxes = new Map([...g.usecases.map(u => { const two2 = col.get(u.id) === 2; return [u.id, { x: two2 ? R(x2) : x1, y: y.get(u.id) - H / 2, w: two2 ? w2 : w1, h: H }]; }),
       ...g.actors.map(a => { const w = Math.max(36, textWidth(a.name)); return [a.id, { x: R((side.get(a.id) === "left" ? 80 : xr) - w / 2), y: y.get(a.id) - 28, w, h: 58 }]; })]);
+    if (g.boundary) boxes.forEach(b => { b.y += 20; });
     let bracket = 0;
     const lines = links.map(l => {
       const a = boxes.get(l.from), b = boxes.get(l.to), ay = a.y + a.h / 2, by = b.y + b.h / 2, ua = !isActor.has(l.from), ub = !isActor.has(l.to);
@@ -262,17 +350,23 @@ function usecase(g) {
       return [[port(a, ua, right), ay], [port(b, ub, !right), by]];
     }).map(p => p.map(c => c.map(R)));
     const wants = links.flatMap((l, i) => (l.type === "include" || l.type === "extend" ? [{ line: i, text: `<<${l.type}>>`, from: "mid" }] : []));
-    const { out, worst } = placeLabels(wants, lines, [...boxes.values()]);
-    return { worst, g: { ...g, actors: g.actors.map(a => ({ ...a, ...boxes.get(a.id) })), usecases: g.usecases.map(u => ({ ...u, ...boxes.get(u.id) })), links: links.map((l, i) => ({ ...l, points: lines[i], label: out[wants.findIndex(w => w.line === i)] || null })) } };
+    let edge = null;
+    if (g.boundary) { // 유스케이스끼리 잇는 선까지 안에 들어가게 감쌉니다. 이름은 오른쪽 위에 나옵니다.
+      const U = g.usecases.map(u => boxes.get(u.id)), T = lines.filter((_, i) => !isActor.has(links[i].from) && !isActor.has(links[i].to)).flat(), x = Math.min(...U.map(b => b.x)) - 26, y0 = Math.min(...U.map(b => b.y)) - 36;
+      edge = { name: g.boundary, x: R(x), y: R(y0), w: R(Math.max(textWidth(g.boundary) + 24, Math.max(...U.map(b => b.x + b.w), ...T.map(p => p[0])) + 26 - x)), h: R(Math.max(...U.map(b => b.y + b.h), ...T.map(p => p[1])) + 26 - y0) };
+    }
+    const { out, worst } = placeLabels(wants, [...lines, ...(edge ? [rim(edge)] : [])], [...boxes.values(), ...(edge ? [{ x: edge.x, y: edge.y, w: edge.w, h: 24 }] : [])]);
+    return { worst, g: { ...g, ...(edge ? { boundary: edge } : {}), actors: g.actors.map(a => ({ ...a, ...boxes.get(a.id) })), usecases: g.usecases.map(u => ({ ...u, ...boxes.get(u.id) })), links: links.map((l, i) => ({ ...l, points: lines[i], label: out[wants.findIndex(w => w.line === i)] || null })) } };
   });
 }
 
+const STEREO = { create: "<<create>>", destroy: "<<destroy>>" };
 function sequence(g) {
-  const label = (m, i) => `${i + 1}${m.loop ? ` *[${m.loop}]` : ""}${m.branch ? ` [${m.branch}]` : ""} : ${m.text}${m.type === "request" || m.type === "return" ? "" : `(${m.args || ""})`}`;
+  const label = (m, i) => `${i + 1} : ${m.text}${m.type === "request" || m.type === "return" ? "" : `(${m.args || ""})`}`;
   const P = g.participants.map(p => ({ w: Math.max(90, textWidth(p.name) + 30), x: 0 })), at = new Map(g.participants.map((p, i) => [p.id, i]));
   P.forEach((p, i) => { p.x = i ? P[i - 1].x + Math.max(130, (P[i - 1].w + p.w) / 2 + 30) : 40 + p.w / 2; });
   // 라벨은 이웃한 두 생명선 사이에만 둡니다. 여러 생명선을 건너는 메시지도 글자가 점선에 걸리지 않습니다.
-  const M = g.messages.map((m, i) => { const a = at.get(m.from), b = at.get(m.to); return { a, b, lo: Math.min(a, b), hi: Math.max(a, b), need: textWidth(label(m, i)) + (a === b ? 62 : 34) }; });
+  const M = g.messages.map((m, i) => { const a = at.get(m.from), b = at.get(m.to); return { a, b, lo: Math.min(a, b), hi: Math.max(a, b), mark: STEREO[m.type], need: Math.max(textWidth(label(m, i)), textWidth(STEREO[m.type] || "")) + (a === b ? 62 : 34) }; });
   const push = (k, lack) => { if (lack > 0) for (; k < P.length; k++) P[k].x += lack; };
   for (const m of [...M].sort((p, q) => p.hi - p.lo - (q.hi - q.lo))) {
     if (m.a === m.b) { if (m.a + 1 < P.length) push(m.a + 1, m.need - (P[m.a + 1].x - P[m.a].x)); m.gap = m.a; continue; }
@@ -280,15 +374,73 @@ function sequence(g) {
     if (g0 < 0) { g0 = m.a < m.b ? m.a : m.a - 1; push(g0 + 1, m.need - (P[g0 + 1].x - P[g0].x)); }
     m.gap = g0;
   }
-  let y = 150;
+  // 조건·반복 상자. 조건 글자는 상자 왼쪽 끝과 첫 생명선 사이에 두어 점선에 가리지 않게 합니다.
+  const F = framesOf(g).map(f => { const [a, b] = span(f).map(n => n - 1), K = M.slice(a, b + 1); return { type: f.type, a, b, ops: f.operands.map(o => ({ guard: o.guard, a: o.first - 1, b: o.last - 1 })), lo: Math.min(...K.map(m => m.lo)), hi: Math.max(...K.map(m => m.hi)), K }; });
+  for (let k = F.length - 1; k >= 0; k--) {
+    const f = F[k], inner = F.slice(k + 1).filter(x => x.a >= f.a && x.b <= f.b);
+    f.left = Math.max(64, ...f.ops.map(o => textWidth(`[${o.guard}]`) + 36), ...inner.filter(x => x.lo === f.lo).map(x => x.left + 12));
+    f.right = Math.max(26, ...f.K.filter(m => m.a === m.b && m.a === f.hi).map(m => m.need - 10), ...inner.filter(x => x.hi === f.hi).map(x => x.right + 12));
+  }
+  for (const f of F) { push(f.lo, f.left + 18 - (P[f.lo].x - (f.lo ? P[f.lo - 1].x : 0))); if (f.hi + 1 < P.length) push(f.hi + 1, f.right + 18 - (P[f.hi + 1].x - P[f.hi].x)); }
+  let top = 122, clear = 0; // 다음에 그릴 수 있는 높이, 앞 메시지의 활성 막대가 끝나는 높이
   const messages = g.messages.map((m, i) => {
-    const k = M[i], self = k.a === k.b, r = { ...m, y, label: self ? [R(P[k.a].x + 30 + 10 + textWidth(label(m, i)) / 2), y + 10] : [R((P[k.gap].x + P[k.gap + 1].x) / 2), y - 10] };
-    y += self ? 58 : 46; return r;
+    const k = M[i], self = k.a === k.b; let boxed = false;
+    for (const f of F) for (const [n, o] of f.ops.entries()) if (o.a === i) { if (!boxed) top = Math.max(top, clear); boxed = true; if (n) { o.y = top; top += 34; } else { f.y = top; o.y = top + 20; top += 52; } }
+    if (k.mark) top += 14; // <<create>>, <<destroy>> 가 이름 위에 한 줄 더 들어갑니다.
+    const y = boxed ? top - 4 : top + 28, { branch, loop, ...rest } = m;
+    const r = { ...rest, y, ...(k.mark && !self ? { stereo: [R((P[k.gap].x + P[k.gap + 1].x) / 2), y - 24] } : {}), label: self ? [R(P[k.a].x + 30 + 10 + textWidth(label(m, i)) / 2), y + 10] : [R((P[k.gap].x + P[k.gap + 1].x) / 2), y - 10] };
+    // 상자를 만들지 못했을 때 메시지 앞에 붙일 조건
+    for (const f of F) for (const o of f.ops) if (o.a === i) { const w = f.type === "loop" ? "each" : "when"; r[w] = r[w] ? `${r[w]}, ${o.guard}` : o.guard; }
+    top = y + (self ? 30 : 18); clear = y + (m.type === "return" ? 18 : self ? 54 : 34);
+    if (F.some(f => f.ops.some(o => o.b === i))) {
+      top = clear;
+      const closing = F.filter(f => f.b === i).reverse(); for (const f of closing) { f.bottom = top; top += 8; } if (closing.length) top += 4;
+    }
+    return r;
   });
-  return { ...g, participants: g.participants.map((p, i) => ({ ...p, cx: R(P[i].x), w: R(P[i].w) })), messages, bottom: y + 20 };
+  const frames = F.map(f => { const x = R(P[f.lo].x - f.left); return { type: f.type, x, y: f.y, w: R(P[f.hi].x + f.right) - x, h: f.bottom - f.y, operands: f.ops.map((o, n) => ({ guard: o.guard, y: o.y, h: (n + 1 < f.ops.length ? f.ops[n + 1].y : f.bottom) - o.y })) }; });
+  const bottom = top + 48, right = R(Math.max(...P.map(p => p.x + p.w / 2), ...frames.map(f => f.x + f.w), ...M.filter(m => m.a === m.b).map(m => P[m.a].x + m.need)));
+  return { ...g, participants: g.participants.map((p, i) => ({ ...p, cx: R(P[i].x), w: R(P[i].w) })), messages, frames, bottom, right, ...(g.frame ? { outline: { x: 12, y: 12, w: Math.max(right + 8, textWidth(g.frame) + 80), h: bottom + 4 } } : {}) };
 }
 
+// ── 메모 ── 배치가 끝난 그림에서 비어 있는 자리를 찾습니다.
+function wrap(text, width) {
+  const out = []; for (const line of String(text).split(/\r?\n/)) { let cur = ""; for (const w of line.split(/(\s+)/)) for (const c of textWidth(w) > width ? w : [w]) { if (cur && textWidth(cur + c) > width) { out.push(cur.trimEnd()); cur = c.trimStart(); } else cur += c; } out.push(cur); }
+  return out;
+}
+// 그림에 놓인 것들. boxes: 도형, labels: 글자, lines: 선
+function shapes(a) {
+  const lab = (c, t) => (c ? [{ x: c[0] - textWidth(t) / 2, y: c[1] - LABEL_H / 2, w: textWidth(t), h: LABEL_H }] : []), boxes = new Map([...(a.nodes || []), ...(a.classes || []), ...(a.usecases || []), ...(a.actors || [])].map(n => [n.id, n]));
+  const edges = a.flows || a.relations || a.links || [];
+  return { boxes, lines: [...edges.map(e => e.points), ...edges.filter(e => e.viaPoints).map(e => e.viaPoints), ...[...(a.type === "activity" ? a.lanes || [] : []), ...(a.boundary ? [a.boundary] : [])].map(rim)],
+    labels: [...(a.nodes || []).filter(n => n.text).map(n => n.text), ...(a.type === "activity" ? (a.lanes || []).map(l => (a.across ? { ...l, w: 22 } : { ...l, h: 22 })) : []), ...(a.boundary ? [{ ...a.boundary, h: 24 }] : []), ...(a.classes || []).flatMap(c => (c.ports || []).flatMap(p => [p, ...lab(p.nameAt, p.name)])),
+      ...edges.flatMap(e => [...lab(e.label, e.guard ? guardText(e.guard) : `<<${e.type}>>`), ...lab(e.labelAt, `-${e.label}`), ...lab(e.multAt, e.multiplicity)])] };
+}
+function annotate(a) {
+  if (!a.notes || !a.notes.length) return a;
+  const size = n => { const L = wrap(n.text, 180); return { target: n.target, text: L.join("\r\n"), w: Math.max(80, ...L.map(textWidth)) + 26, h: 13 * L.length + 16 }; };
+  if (a.type === "sequence") { // 오른쪽 여백에 메시지 높이를 맞춰 놓고 번호로 가리킵니다. 선으로 이으면 생명선을 여러 번 가로지릅니다.
+    const x = Math.max(a.right, a.outline ? a.outline.x + a.outline.w : 0) + 26; let low = 40;
+    const N = a.notes.map((n, i) => { const k = /^m(\d+)$/.exec(n.target || ""), p = !k && a.participants.find(q => q.id === n.target); return { i, y: k ? a.messages[k[1] - 1].y - 12 : 40, n: size({ text: k ? `(${k[1]}) ${n.text}` : p ? `${p.name}: ${n.text}` : n.text }) }; }).sort((p, q) => p.y - q.y || p.i - q.i);
+    return { ...a, notes: N.map(({ y, n }) => { n.x = x; n.y = R(Math.max(y, low)); low = n.y + n.h + 10; return n; }) };
+  }
+  const { boxes, labels, lines } = shapes(a), all = [...boxes.values()], segs = lines.flatMap(l => segments(l || [])), done = [], maxX = Math.max(...all.map(b => b.x + b.w), ...segs.flat().map(p => p[0])), maxY = Math.max(...all.map(b => b.y + b.h), ...segs.flat().map(p => p[1]));
+  const notes = a.notes.map(size).map(n => {
+    const t = boxes.get(n.target), c = t ? [t.x + t.w / 2, t.y + t.h / 2] : [maxX, 40]; let best = null;
+    for (let x = 14; x <= maxX + 40; x += 12) for (let y = 14; y <= maxY + 40; y += 12) {
+      const b = { x, y, w: n.w, h: n.h }, pad = { x: x - 14, y: y - 14, w: n.w + 28, h: n.h + 28 }, tight = { x: x - 5, y: y - 5, w: n.w + 10, h: n.h + 10 }, m = [x + n.w / 2, y + n.h / 2]; let cost = Math.hypot(m[0] - c[0], m[1] - c[1]) * 0.5;
+      if (best && cost >= best.cost) continue;
+      cost += 5000 * [...all, ...labels, ...done].filter(q => hit(pad, q)).length + 3000 * segs.filter(s => crosses(s[0], s[1], tight)).length;
+      if (t && (!best || cost < best.cost)) cost += 2000 * [...all.filter(q => q !== t), ...labels, ...done].filter(q => crosses(m, c, q)).length + 60 * segs.filter(s => cut(m, c, s[0], s[1])).length;
+      if (!best || cost < best.cost) best = { cost, b };
+    }
+    done.push(best.b); return { ...n, ...best.b };
+  });
+  return { ...a, notes };
+}
+const side = (p, q, r) => Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])), cut = (a, b, c, d) => side(a, b, c) !== side(a, b, d) && side(c, d, a) !== side(c, d, b);
+
 const ARRANGE = { activity, class: classes, usecase, sequence };
-const arrange = g => ARRANGE[g.type](g);
+const arrange = g => annotate(ARRANGE[g.type](g));
 
 module.exports = { arrange, textWidth, crosses, hit, segments, guardText, LABEL_H };

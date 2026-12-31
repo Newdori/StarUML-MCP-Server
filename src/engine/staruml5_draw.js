@@ -1,14 +1,14 @@
 // StarUML 5.0.2 COM 자동화 엔진 (Windows Script Host용 JScript, ES3 문법)
 // 직접 실행하지 않습니다. src/staruml.js 가 UTF-16 으로 바꿔 cscript 로 실행합니다.
 //   cscript //nologo //E:jscript 엔진.js 입력.json 기록.txt
-// 입력의 action: draw(기본) | export(열려 있는 다이어그램을 BMP로) | status
+// 입력의 action: draw(기본) | swap(고친 모델 조각으로 바꿔 넣기) | export(열려 있는 다이어그램을 BMP로) | status
 // 좌표와 라벨 위치는 src/layout.js 가 정해서 넘겨줍니다. 여기서는 그대로 그리기만 합니다.
 // 기존 모델은 건드리지 않고 새 모델을 추가만 합니다.
 
 var KIND = { call: 0, async: 0, request: 1, "return": 2, create: 3, destroy: 4 };
 var VIS = { "public": 0, "protected": 1, "private": 2, "package": 3 };
-var GRAY = "$00808080", BLUE = "$00FFF0DC", ROSE = "$00DCDCFF", PALE = "$00F0F0F0"; // BGR 순서
-var logs = [], failed = 0;
+var GRAY = "$00808080", BLUE = "$00FFF0DC", ROSE = "$00DCDCFF", PALE = "$00F0F0F0", WHITE = "$00FFFFFF"; // BGR 순서
+var logs = [], failed = 0, app = null, refs = [], no = 0; // refs: 다이어그램 번호(no)와 항목 id 로 찾는 guid
 function log(s) { logs.push(s); }
 function why(e) {
   return (e.message || "설명 없음") + (e.number ? " (0x" + (e.number >>> 0).toString(16) + ")" : "");
@@ -17,6 +17,7 @@ function attempt(name, fn) {
   try { return fn(); } catch (e) { failed++; log("[실패] " + name + " : " + why(e)); return null; }
 }
 function bad(msg) { throw new Error(msg); }
+function mark(kind, id, el) { refs.push(no + "." + kind + "." + id + "\t" + el.GetGuid()); }
 
 function readUtf8(path) {
   var st = new ActiveXObject("ADODB.Stream");
@@ -100,10 +101,13 @@ function drawUseCase(f, model, g) {
   var el = {}, i, it, dgm = f.CreateUseCaseDiagram(model);
   dgm.Name = g.name;
   var dv = dgm.DiagramView;
+  if (g.boundary) { // 시스템 경계는 만드는 함수가 없어 글자로 자리를 잡아 두고 나중에 바꿉니다.
+    var bv = f.CreateTextView(dv); bv.Text = g.boundary.name; box(bv, g.boundary.x, g.boundary.y, g.boundary.w, g.boundary.h); paint(bv, WHITE); mark("v", "@boundary", bv);
+  }
   for (i = 0; i < g.usecases.length; i++) {
     it = g.usecases[i];
-    var u = shared("usecase", it.name, function () { return f.CreateUseCase(model); }); note(u, it);
-    el["$" + it.id] = { m: u, v: box(f.CreateUseCaseView(dv, u), it.x, it.y, it.w, it.h) };
+    var pack = it.kind === "package", u = shared(it.kind || "usecase", it.name, function () { return pack ? f.CreatePackage(model) : f.CreateUseCase(model); }); note(u, it);
+    el["$" + it.id] = { m: u, v: box(pack ? f.CreatePackageView(dv, u) : f.CreateUseCaseView(dv, u), it.x, it.y, it.w, it.h) };
   }
   for (i = 0; i < g.actors.length; i++) {
     it = g.actors[i];
@@ -115,22 +119,55 @@ function drawUseCase(f, model, g) {
   for (i = 0; i < g.links.length; i++) {
     attempt(g.name + " 관계 " + (i + 1), function () {
       var L = g.links[i], p = el["$" + L.from], q = el["$" + L.to], r, v;
-      if (L.type === "association") { r = f.CreateAssociation(model, p.m, q.m); v = f.CreateAssociationView(dv, r, p.v, q.v); route(v, L.points); }
+      if (L.type === "association") { r = f.CreateAssociation(model, p.m, q.m); if (L.directed) { arrow(r, true); } v = f.CreateAssociationView(dv, r, p.v, q.v); route(v, L.points); }
+      if (L.type === "dependency") { r = f.CreateDependency(model, p.m, q.m); v = f.CreateDependencyView(dv, r, p.v, q.v); route(v, L.points); }
       if (L.type === "include") { r = f.CreateInclude(model, p.m, q.m); v = f.CreateIncludeView(dv, r, p.v, q.v); route(v, L.points); }
       if (L.type === "extend") { r = f.CreateExtend(model, p.m, q.m); v = f.CreateExtendView(dv, r, q.v, p.v); route(v, reversed(L.points)); }
       if (L.type === "generalization") { r = f.CreateGeneralization(model, q.m, p.m); v = f.CreateGeneralizationView(dv, r, q.v, p.v); route(v, reversed(L.points)); }
       label(v, "StereotypeLabel", L.label); note(r, L);
     });
   }
+  memos(f, dv, g, el);
   return dgm;
+}
+function arrow(r, on) { r.GetConnectionAt(0).IsNavigable = false; r.GetConnectionAt(1).IsNavigable = on; if (!on) { r.GetConnectionAt(0).IsNavigable = true; r.GetConnectionAt(1).IsNavigable = true; } }
+// 메모와 연결선
+function memos(f, dv, g, el) {
+  for (var i = 0; g.notes && i < g.notes.length; i++) {
+    attempt("메모 " + (i + 1), function () {
+      var n = g.notes[i], v = f.CreateNoteView(dv), t = el["$" + n.target]; v.Text = n.text; box(v, n.x, n.y, n.w, n.h); if (t) { f.CreateNoteLinkView(dv, v, t.v); }
+    });
+  }
 }
 
 // ── 시퀀스 ──────────────────────────────────────────────────────────────
+// 조건·반복 상자가 든 모델 조각을 가져옵니다. 실패하면 null 이고, 조건은 메시지 앞에 표시합니다.
+function importFrames(model, file) {
+  var i, n = model.GetOwnedElementCount(), box = null, c = null;
+  try {
+    app.ProjectManager.ImportModelFragment(model, file);
+    box = model.GetOwnedElementAt(n); c = box.GetOwnedElementAt(0);
+    c.RelocateTo(model); app.DeleteModel(box);
+    if (model.GetOwnedElementCount() !== n + 1 || model.GetOwnedElementAt(n).GetClassName() !== "UMLClass") { throw new Error("가져온 내용이 올바르지 않습니다."); }
+    return model.GetOwnedElementAt(n);
+  } catch (e) {
+    log("[안내] 조건·반복 상자를 만들지 못해 메시지 앞에 표시했습니다: " + why(e));
+    for (i = model.GetOwnedElementCount() - 1; i >= n; i--) { try { app.DeleteModel(model.GetOwnedElementAt(i)); } catch (e1) { } }
+    return null;
+  }
+}
 function drawSequence(f, model, g) {
   var P = [], at = {}, i, j, m, Y = [], V = [];
-  var owner = shared("class", g.name + " 시나리오", function () { return f.CreateClass(model); });
-  var cis = f.CreateCollaborationInstanceSet(owner), iis = f.CreateInteractionInstanceSet(cis);
-  var dgm = f.CreateSequenceDiagram(iis); dgm.Name = g.name; dgm.MessageSignature = 1;
+  var title = g.name + " 시나리오", framed = g.skeleton ? importFrames(model, g.skeleton) : null, owner, cis, iis, dgm;
+  if (framed) {
+    owner = shared("class", title, function () { return framed; });
+    if (owner !== framed) { j = 2; while (model.ContainsName(cleanName(title) + " (" + j + ")")) { j++; } framed.Name = cleanName(title) + " (" + j + ")"; }
+    cis = framed.GetOwnedCollaborationInstanceSetAt(0); iis = cis.GetInteractionInstanceSetAt(0); dgm = iis.GetOwnedDiagramAt(0);
+  } else {
+    owner = shared("class", title, function () { return f.CreateClass(model); });
+    cis = f.CreateCollaborationInstanceSet(owner); iis = f.CreateInteractionInstanceSet(cis); dgm = f.CreateSequenceDiagram(iis);
+  }
+  dgm.Name = g.name; dgm.MessageSignature = 1;
   var dv = dgm.DiagramView;
   for (i = 0; i < g.participants.length; i++) {
     var p = g.participants[i], o = f.CreateObject(cis);
@@ -147,12 +184,12 @@ function drawSequence(f, model, g) {
       s.Name = cleanName(m.text).replace(/\(\s*\)$/, "");
       note(s, m);
       if (m.args) { s.Arguments = m.args; }
-      if (m.branch) { s.Branch = m.branch; }
-      if (m.loop) { s.Iteration = m.loop; }
+      if (!framed && m.when) { s.Branch = m.when; }
+      if (!framed && m.each) { s.Iteration = m.each; }
       if (m.type === "async") { attempt("비동기 표시", function () { s.Action.IsAsynchronous = true; }); }
       var v = f.CreateSeqStimulusView(dv, s, P[a].v, P[b].v);
       route(v, a === b ? [[x, y], [x + 30, y], [x + 30, y + 20], [x, y + 20]] : [[x, y], [P[b].x, y]]);
-      label(v, "NameLabel", m.label);
+      label(v, "NameLabel", m.label); label(v, "StereotypeLabel", m.stereo);
       V[i] = v;
     });
   }
@@ -179,6 +216,7 @@ function drawSequence(f, model, g) {
       attempt("활성 막대 " + no, function () { view.Activation.Height = h; });
     })(V[i], end - top, i + 1);
   }
+  memos(f, dv, g, {});
   return dgm;
 }
 
@@ -187,16 +225,23 @@ function drawActivity(f, model, g) {
   var ag = f.CreateActivityGraph(model), top = ag.Top, el = {}, i;
   ag.Name = cleanName(g.name);
   var dgm = f.CreateActivityDiagram(ag); dgm.Name = g.name;
-  var dv = dgm.DiagramView;
+  var dv = dgm.DiagramView, lanes = [];
+  for (i = 0; g.lanes && i < g.lanes.length; i++) {
+    var part = f.CreatePartition(ag), lv; part.Name = cleanName(g.lanes[i].name); lv = f.CreateSwimlaneView(dv, part);
+    box(lv, g.lanes[i].x, g.lanes[i].y, g.lanes[i].w, g.lanes[i].h); mark("v", "@lane" + i, lv); lanes[i] = part;
+  }
   for (i = 0; i < g.nodes.length; i++) {
     var n = g.nodes[i], m, v;
-    if (n.kind === "action") {
+    // object, send, receive, flowend 는 만드는 함수가 없어 비슷한 도형으로 그리고 나중에 종류를 바꿉니다.
+    if (n.kind === "action" || n.kind === "object" || n.kind === "send" || n.kind === "receive") {
       m = f.CreateActionState(top); m.Name = cleanName(n.name); v = f.CreateActionStateView(dv, m);
       if (/^예외/.test(n.name)) { paint(v, ROSE); }
-    } else if (n.kind === "end") {
+    } else if (n.kind === "sub") {
+      m = f.CreateSubactivityState(top); m.Name = cleanName(n.name); v = f.CreateSubactivityStateView(dv, m);
+    } else if (n.kind === "end" || n.kind === "flowend") {
       m = f.CreateFinalState(top); v = f.CreateFinalStateView(dv, m);
     } else {
-      m = f.CreatePseudostate(top); m.PseudostateKind = n.kind === "start" ? 3 : 6; // pkInitial, pkDecision
+      m = f.CreatePseudostate(top); m.PseudostateKind = n.kind === "start" ? 3 : n.kind === "fork" || n.kind === "join" ? 2 : 6; // pkInitial, pkSynchronization, pkDecision
       if (n.kind === "decision") { m.Name = cleanName(n.name); }
       v = f.CreatePseudostateView(dv, m);
     }
@@ -206,22 +251,29 @@ function drawActivity(f, model, g) {
     if (n.text) { // 이 버전은 판단 도형의 이름을 그리지 않아 글자를 옆에 따로 둡니다.
       attempt("조건 표시", function () { var t = f.CreateTextView(dv); t.Text = n.name; box(t, n.text.x, n.text.y, n.text.w, n.text.h); });
     }
-    el["$" + n.id] = { m: m, v: v };
+    el["$" + n.id] = { m: m, v: v }; mark("m", n.id, m); mark("v", n.id, v);
+    if (lanes.length) { inLane(lanes, g.lanes, n, m); }
   }
   for (i = 0; i < g.flows.length; i++) {
     attempt(g.name + " 흐름 " + (i + 1), function () {
       var L = g.flows[i], a = el["$" + L.from], b = el["$" + L.to], t = f.CreateTransition(ag, a.m, b.m);
       if (L.guard) { t.GuardCondition = L.guard; }
-      var v = f.CreateTransitionView(dv, t, a.v, b.v);
+      var v = f.CreateTransitionView(dv, t, a.v, b.v); mark("v", "@flow" + i, v);
       route(v, L.points); label(v, "NameLabel", L.label);
     });
   }
+  memos(f, dv, g, el);
   return dgm;
+}
+function inLane(lanes, boxes, n, m) { // 그림에서 가운데가 들어 있는 레인에 모델도 넣습니다.
+  var k, b, x = n.x + n.w / 2, y = n.y + n.h / 2;
+  for (k = 0; k < lanes.length; k++) { b = boxes[k]; if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) { attempt("레인 소속", function () { lanes[k].AddContent(m); }); return; } }
 }
 
 // ── 클래스 ──────────────────────────────────────────────────────────────
 function addMembers(f, m, c) {
-  var k, j, list = c.attributes || [];
+  var k, j, list = c.kind === "enum" ? [] : c.attributes || []; // 열거형은 속성 대신 값을 가집니다.
+  for (k = 0; c.kind === "enum" && c.literals && k < c.literals.length; k++) { f.CreateEnumerationLiteral(m).Name = c.literals[k]; }
   for (k = 0; k < list.length; k++) {
     var a = f.CreateAttribute(m); a.Name = list[k].name; a.TypeExpression = list[k].type || "";
     a.Visibility = VIS[list[k].visibility] || 0;
@@ -234,31 +286,38 @@ function addMembers(f, m, c) {
     if (list[k].returns) { var r = f.CreateParameter(o); r.DirectionKind = 3; r.TypeExpression = list[k].returns; } // pdkReturn
   }
 }
+var CLASSIFIER = { "class": "Class", module: "Class", "interface": "Interface", "enum": "Enumeration", signal: "Signal", exception: "Exception", subsystem: "Subsystem", "package": "Package", object: "Object" };
+function findAttribute(m, p, f) {
+  for (var i = 0; i < m.GetAttributeCount(); i++) { if (m.GetAttributeAt(i).Name === p.name) { return m.GetAttributeAt(i); } }
+  var a = f.CreateAttribute(m); a.Name = p.name; a.TypeExpression = p.type || ""; a.Visibility = VIS["private"]; return a;
+}
 function drawClass(f, model, g) {
   var dgm = f.CreateClassDiagram(model), el = {}, i, brief = g.detail === "overview";
   dgm.Name = g.name;
-  var dv = dgm.DiagramView;
+  var dv = dgm.DiagramView; mark("v", "@diagram", dv);
   for (i = 0; i < g.classes.length; i++) {
-    var c = g.classes[i], fresh = false, v;
-    var m = shared("class", c.name, function () { fresh = true; return c.kind === "interface" ? f.CreateInterface(model) : c.kind === "enum" ? f.CreateEnumeration(model) : f.CreateClass(model); });
+    var c = g.classes[i], fresh = false, v, kind = CLASSIFIER[c.kind || "class"], plain = c.kind === "package" || c.kind === "object";
+    var m = shared(plain ? c.kind : "class", c.name, function () { fresh = true; return c.kind === "object" ? f.CreateObject2(model) : f["Create" + kind](model); });
     if (fresh) {
       if (c.kind === "module") { attempt("스테레오타입", function () { m.SetStereotype("module"); }); }
       note(m, c);
       if (c.role) { m.Documentation = c.role + "\r\n" + m.Documentation; }
     }
     var info = used["$" + m.Name];
-    if (!info.filled && (c.attributes || c.operations)) { info.filled = true; addMembers(f, m, c); }
-    v = c.kind === "interface" ? f.CreateInterfaceView(dv, m) : c.kind === "enum" ? f.CreateEnumerationView(dv, m) : f.CreateClassView(dv, m);
+    if (!info.filled && (c.attributes || c.operations || c.literals)) { info.filled = true; addMembers(f, m, c); }
+    v = f["Create" + kind + "View"](dv, m); mark("m", c.id, m); mark("v", c.id, v);
+    for (var k = 0; c.parts && k < c.parts.length; k++) { mark("m", c.parts[k].id, findAttribute(m, c.parts[k], f)); }
     if (c.kind === "interface") { attempt("인터페이스 표시", function () { v.StereotypeDisplay = 0; }); paint(v, BLUE); }
     if (c.kind === "module") { paint(v, PALE); }
-    attempt("표시 수준", function () {
-      v.SuppressAttributes = brief || !(c.attributes || []).length;
+    if (!plain) { attempt("표시 수준", function () { // 내용이 없는 칸은 숨깁니다. 종류마다 있는 칸이 다릅니다.
+      if (c.kind === "enum") { v.SuppressLiterals = brief || !(c.literals || []).length; } else if (c.kind !== "subsystem") { v.SuppressAttributes = brief || !(c.attributes || []).length; }
       v.SuppressOperations = brief || !(c.operations || []).length;
-    });
+    }); }
     box(v, c.x, c.y, c.w, c.h);
     el["$" + c.id] = { m: m, v: v };
   }
   for (i = 0; g.relations && i < g.relations.length; i++) {
+    if (g.relations[i].type === "connector") { continue; } // 포트와 함께 나중에 넣습니다.
     attempt(g.name + " 관계 " + (i + 1), function () {
       var L = g.relations[i], a = el["$" + L.from], b = el["$" + L.to], v;
       // 상세형과 개략형을 함께 그릴 때 모델 관계가 두 번 생기지 않게 함
@@ -272,21 +331,29 @@ function drawClass(f, model, g) {
       } else if (L.type === "dependency") {
         if (isNew) { r = f.CreateDependency(model, a.m, b.m); }
         v = f.CreateDependencyView(dv, r, a.v, b.v); route(v, L.points); paint(v, null, GRAY);
+      } else if (L.type === "link") {
+        if (isNew) { r = f.CreateLink2(model, a.m, b.m); if (L.label) { r.Name = L.label; } }
+        v = f.CreateLinkView(dv, r, a.v, b.v); route(v, L.points); label(v, "NameLabel", L.labelAt);
       } else {
         if (isNew) {
           r = f.CreateAssociation(model, a.m, b.m);
           var e0 = r.GetConnectionAt(0), e1 = r.GetConnectionAt(1);
-          e0.IsNavigable = false; e1.IsNavigable = true;
+          arrow(r, L.directed !== false);
           if (L.type !== "association") { e0.Aggregation = L.type === "composition" ? 2 : 1; }
           if (L.label) { e1.Name = L.label; e1.Visibility = VIS[L.visibility || "private"]; }
           if (L.multiplicity) { e1.Multiplicity = L.multiplicity; }
         }
         v = f.CreateAssociationView(dv, r, a.v, b.v); route(v, L.points);
         label(v, "HeadRoleNameLabel", L.labelAt); label(v, "HeadMultiplicityLabel", L.multAt);
+        if (L.via) {
+          var c = el["$" + L.via], name = c.m.Name, ac = r.AssociationClass || f.CreateAssociationClass(model, r, c.m);
+          route(f.CreateAssociationClassView(dv, ac, v, c.v), L.viaPoints); if (c.m.Name !== name) { c.m.Name = name; }
+        }
       }
       if (isNew) { links[key] = r; note(r, L); }
     });
   }
+  memos(f, dv, g, el);
   return dgm;
 }
 var DRAW = { usecase: drawUseCase, sequence: drawSequence, activity: drawActivity, "class": drawClass };
@@ -313,36 +380,93 @@ function save(app, file, fso) {
   attempt("수정됨 표시", function () { var p = app.GetProject(), t = p.Title; p.Title = t + " "; p.Title = t; });
 }
 
+var SIMILAR = "[안내] 일부 도형을 정해진 모양으로 바꾸지 못해 비슷한 도형으로 두었습니다: ";
+function picture(g, d) { if (g.image) { attempt("이미지 " + g.name, function () { d.DiagramView.ExportDiagramAsBitmap(g.image); log("[이미지] " + g.image + "\t" + g.name); }); } }
 function draw(app, spec, fso) {
-  var pm = app.ProjectManager, f = app.UMLFactory, project = null, model, fresh = false, i;
+  var pm = app.ProjectManager, f = app.UMLFactory, current = null, model, fresh = false, drawn = [], i;
   if (!spec.model || !spec.diagrams || !spec.diagrams.length) { bad("model 또는 diagrams 가 없습니다."); }
   for (i = 0; i < spec.diagrams.length; i++) { if (!DRAW.hasOwnProperty(spec.diagrams[i].type)) { bad("알 수 없는 다이어그램 종류: " + spec.diagrams[i].type); } }
   if (spec.saveAs && fso.FileExists(spec.saveAs)) { bad("saveAs 파일이 이미 있습니다: " + spec.saveAs); }
-  try { project = app.GetProject(); } catch (e0) { }
+  try { current = app.GetProject(); } catch (e0) { }
   // 저장할 파일을 받으면 새 프로젝트에 그립니다. 열려 있는 프로젝트에 저장하지 않은 내용이 있으면 건드리지 않습니다.
-  if (project && spec.saveAs && !spec.newProject && !unsaved(pm, fso)) { spec.newProject = true; }
-  if (project && spec.newProject) {
+  if (current && spec.saveAs && !spec.newProject && !unsaved(pm, fso)) { spec.newProject = true; }
+  if (current && spec.newProject) {
     if (unsaved(pm, fso)) { bad("StarUML에 저장하지 않은 변경이 있어 새 프로젝트를 열지 않았습니다. 먼저 저장하거나 new_project 없이 실행하세요."); }
-    pm.CloseProject(); project = null;
+    pm.CloseProject(); current = null;
   }
-  if (!project) { pm.NewProject(); project = app.GetProject(); fresh = true; log("새 프로젝트를 만들었습니다."); }
+  if (!current) { pm.NewProject(); current = app.GetProject(); fresh = true; log("새 프로젝트를 만들었습니다."); }
   else if (!pm.FileName && !pm.Modified) { fresh = true; }
-  var base = cleanName(spec.model), name = base, no = 2;
-  while (project.ContainsName(name)) { name = base + " (" + (no++) + ")"; }
-  model = f.CreateModel(project); model.Name = name; log("모델: " + name);
+  var base = cleanName(spec.model), name = base, again = 2;
+  while (current.ContainsName(name)) { name = base + " (" + (again++) + ")"; }
+  model = f.CreateModel(current); model.Name = name; log("모델: " + name);
   for (i = 0; i < spec.diagrams.length; i++) {
     var g = spec.diagrams[i], dgm;
-    pending = [];
+    pending = []; no = i;
     app.BeginUpdate();
     try { dgm = attempt(g.name, function () { return DRAW[g.type](f, model, g); }); } finally { app.EndUpdate(); }
     if (!dgm) { continue; }
-    app.OpenDiagram(dgm); placeLabels(app); log("[성공] " + g.name);
-    if (g.image) { attempt("이미지 " + g.name, function () { dgm.DiagramView.ExportDiagramAsBitmap(g.image); log("[이미지] " + g.image + "\t" + g.name); }); }
+    app.OpenDiagram(dgm); placeLabels(app); log("[성공] " + g.name); mark("d", "", dgm);
+    if (spec.later) { drawn.push({ g: g, d: dgm }); } else { picture(g, dgm); }
   }
+  if (spec.later) { // 아직 바꿀 도형이 있으면 이미지와 저장은 바꾼 뒤에 합니다.
+    var reason = "";
+    try { pm.ExportModelFragment(model, spec.later); } catch (e1) { reason = why(e1); }
+    if (!reason && fso.FileExists(spec.later) && fso.GetFile(spec.later).Size > 0) { refs.push("model\t" + model.GetGuid()); refs.push("fresh\t" + (fresh ? 1 : 0)); return; }
+    log(SIMILAR + (reason || "임시 파일을 만들지 못했습니다.")); // 보안 프로그램이 막은 경우 등. 그린 것은 그대로 두고 계속합니다.
+    for (i = 0; i < drawn.length; i++) { picture(drawn[i].g, drawn[i].d); }
+  }
+  finish(app, spec, fresh, fso);
+}
+function finish(app, spec, fresh, fso) {
   if (spec.saveAs) {
     if (!fresh) { log("[안내] 이미 열려 있던 프로젝트에 추가했으므로 " + spec.saveAs + " 로 저장하지 않았습니다. 사용자에게 StarUML에서 Ctrl+S로 저장하라고 알리세요. .uml 파일을 직접 만들면 안 됩니다."); }
     else { save(app, spec.saveAs, fso); }
   }
+}
+
+// ── 도형 바꾸기 ──────────────────────────────────────────────────────────
+// 모델이 가진 다이어그램을 정해진 순서로 모읍니다. 가져온 모델은 guid 가 모두 새로 바뀌므로 순서로 짝을 찾습니다.
+function diagramsOf(model) {
+  var out = [], i, j, k, e, s;
+  function own(x) { for (var n = 0; n < x.GetOwnedDiagramCount(); n++) { out.push(x.GetOwnedDiagramAt(n)); } }
+  own(model);
+  for (i = 0; i < model.GetBehaviorCount(); i++) { own(model.GetBehaviorAt(i)); }
+  for (i = 0; i < model.GetOwnedElementCount(); i++) {
+    e = model.GetOwnedElementAt(i); if (e.GetClassName() !== "UMLClass") { continue; }
+    for (j = 0; j < e.GetOwnedCollaborationInstanceSetCount(); j++) { s = e.GetOwnedCollaborationInstanceSetAt(j); for (k = 0; k < s.GetInteractionInstanceSetCount(); k++) { own(s.GetInteractionInstanceSetAt(k)); } }
+  }
+  return out;
+}
+function dropModel(m) { // 열린 다이어그램이 있는 채로 지우면 StarUML 이 오류 창을 띄우고 멈춥니다.
+  var i, D = diagramsOf(m); for (i = 0; i < D.length; i++) { try { app.CloseDiagram(D[i]); } catch (e) { } }
+  app.BeginUpdate(); try { app.DeleteModel(m); } finally { app.EndUpdate(); }
+}
+function swap(app, spec, fso) {
+  var pm = app.ProjectManager, project = app.GetProject(), i, k, old = null, now = null, name, n = project.GetOwnedElementCount(), A, B, order = {};
+  for (i = 0; i < n; i++) { if (project.GetOwnedElementAt(i).GetGuid() === spec.model) { old = project.GetOwnedElementAt(i); } }
+  if (!old) { bad("방금 그린 모델을 찾지 못했습니다."); }
+  name = old.Name; A = diagramsOf(old);
+  for (i = 0; i < A.length; i++) { order["$" + A[i].GetGuid()] = i; }
+  try {
+    if (!spec.fragment) { bad(spec.reason || "바꿀 내용이 없습니다."); }
+    old.Name = name + " (바꾸는 중)";
+    // 갱신을 묶지 않고 가져오면 나중에 그 다이어그램을 지울 때 StarUML 이 오류를 냅니다.
+    app.BeginUpdate(); try { pm.ImportModelFragment(project, spec.fragment); } finally { app.EndUpdate(); }
+    if (project.GetOwnedElementCount() !== n + 1) { bad("가져온 모델이 없습니다."); }
+    now = project.GetOwnedElementAt(n); B = diagramsOf(now); if (B.length !== A.length) { bad("다이어그램 수가 다릅니다."); }
+    for (i = 0; i < A.length; i++) { if (A[i].Name !== B[i].Name) { bad("다이어그램 순서가 다릅니다."); } }
+  } catch (e) {
+    log(SIMILAR + why(e));
+    if (now) { attempt("되돌리기", function () { dropModel(now); }); now = null; }
+    old.Name = name; B = A;
+  }
+  if (now) { dropModel(old); if (now.Name !== name) { now.Name = name; } }
+  for (k = 0; k < spec.diagrams.length; k++) {
+    var g = spec.diagrams[k], d = B[order["$" + g.guid]]; if (!d) { continue; }
+    app.OpenDiagram(d);
+    picture(g, d);
+  }
+  finish(app, spec, spec.fresh, fso);
 }
 
 function main() {
@@ -350,9 +474,10 @@ function main() {
   if (args.length < 2) { WScript.Echo("사용법: cscript //nologo //E:jscript 엔진.js 입력.json 기록.txt"); WScript.Quit(2); }
   try {
     var spec = parseJson(readUtf8(args.Item(0))), action = spec.action || "draw";
-    var app = new ActiveXObject("StarUML.StarUMLApplication");
+    app = new ActiveXObject("StarUML.StarUMLApplication");
     app.Visible = true;
     if (action === "draw") { draw(app, spec, fso); }
+    else if (action === "swap") { swap(app, spec, fso); }
     else if (action === "export") { exportOpened(app, spec); }
     else if (action === "status") {
       var p = null; try { p = app.GetProject(); } catch (e0) { }
@@ -361,6 +486,7 @@ function main() {
     } else { bad("알 수 없는 action: " + action); }
   } catch (e) { failed++; log("[중단] " + why(e)); }
   var out = fso.CreateTextFile(args.Item(1), true, true); out.Write(logs.join("\r\n")); out.Close();
+  if (spec && spec.refs) { out = fso.CreateTextFile(spec.refs, true, true); out.Write(refs.join("\r\n")); out.Close(); }
   WScript.Quit(failed ? 1 : 0);
 }
 main();

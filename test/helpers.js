@@ -2,10 +2,11 @@
 const path = require("path"), readline = require("readline"), { spawn } = require("child_process");
 const fixture = n => path.join(__dirname, "fixtures", n);
 
-// 서버를 실제 MCP 클라이언트처럼 표준 입출력으로 부릅니다.
-function client() {
+// 서버를 실제 MCP 클라이언트처럼 표준 입출력으로 부릅니다. t 를 주면 시험이 실패해도 서버를 닫습니다. 닫지 않으면 시험이 끝나지 않습니다.
+function client(t) {
   const p = spawn(process.execPath, [path.join(__dirname, "../src/server.js")], { stdio: ["pipe", "pipe", "inherit"] }), wait = new Map(); let id = 0;
   readline.createInterface({ input: p.stdout }).on("line", l => { const m = JSON.parse(l); if (wait.has(m.id)) { wait.get(m.id)(m); wait.delete(m.id); } });
+  if (t) t.after(() => p.kill());
   const send = (method, params) => new Promise(r => { wait.set(++id, r); p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); });
   return {
     send, notify: method => p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method }) + "\n"),

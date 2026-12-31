@@ -30,10 +30,12 @@ const TOOLS = {
       definition: str("draft_id 대신 사용. 전에 저장해 둔 정의(.json) 파일로 다시 그릴 때 그 파일의 Windows 절대경로"),
       labels: { type: "object", description: "선택. 항목 번호와 새 이름. 예: {\"1.m7\": \"선결제 주문\", \"2.A1\": \"재고를 차감한다\"}", additionalProperties: { type: "string" } },
       remove: list({ type: "string" }, "선택. 뺄 항목 번호. 예: [\"1.m3\"]"),
+      notes: list(obj({ target: str("붙일 항목 번호. 예: 1.m3"), text: str("메모 내용") }, ["target", "text"]), "선택. 메모"),
+      lanes: list(obj({ name: str("담당자나 시스템 이름"), items: list({ type: "string" }, "이 레인에 넣을 작업 번호. 예: [\"2.A1\"]. 작업(A)은 빠짐없이 넣고, 분기(D)는 생략하면 앞 작업과 같은 레인"), direction: str("기본 vertical", { enum: ["vertical", "horizontal"] }) }, ["name", "items"]), "선택. 활동 다이어그램의 스윔레인"),
       save_as: SPEC.properties.save_as, output_dir: SPEC.properties.output_dir, new_project: SPEC.properties.new_project
     })
   },
-  staruml_draw_custom: { description: "고급. 초안으로 표현할 수 없을 때만 씁니다. 다이어그램 정의 전체를 직접 설계해 그립니다. 소스와 대조해 오류가 있으면 그리지 않습니다. 대부분은 diagram_draft 와 staruml_draw 로 충분합니다.", inputSchema: SPEC },
+  staruml_draw_custom: { description: "고급. 초안으로 표현할 수 없을 때만 씁니다. 다이어그램 정의 전체를 직접 설계해 그립니다. include·extend, 비동기 메시지, par 상자, 동시 실행(fork·join), 객체 흐름, 신호, 포트, 파트, 연관 클래스, 패키지 등을 넣을 수 있습니다. 소스와 대조해 오류가 있으면 그리지 않습니다. 대부분은 diagram_draft 와 staruml_draw 로 충분합니다.", inputSchema: SPEC },
   staruml_export: { description: "StarUML 에 열려 있는 다이어그램을 PNG 로 저장합니다.", inputSchema: obj({ output_dir: str("저장할 폴더의 Windows 절대경로"), name: str("이 이름의 다이어그램만") }, ["output_dir"]) },
   staruml_status: { description: "StarUML 이 실행 중인지, 어떤 프로젝트가 열려 있는지 확인합니다.", inputSchema: obj({}) }
 };
@@ -65,7 +67,7 @@ const CALL = {
   },
   async project_classes(a) {
     const m = classModel.build(open(a.project_root)), hit = m.items.filter(i => match(a.filter, `${i.name} ${i.file}`)), ids = new Set(hit.map(i => i.id));
-    const lines = hit.flatMap(i => [`${i.kind} ${i.name} | ${i.source}`, ...i.attributes.map(x => `    ${x.visibility} ${x.name}: ${x.type} | ${x.line}`), ...i.operations.map(x => `    ${x.visibility} ${x.name}(${x.params})${x.returns ? ": " + x.returns : ""} | ${x.line}`)]);
+    const lines = hit.flatMap(i => [`${i.kind} ${i.name} | ${i.source}`, ...(i.literals && i.literals.length ? [`    값: ${i.literals.join(", ")}`] : []), ...i.attributes.map(x => `    ${x.visibility} ${x.name}: ${x.type} | ${x.line}`), ...i.operations.map(x => `    ${x.visibility} ${x.name}(${x.params})${x.returns ? ": " + x.returns : ""} | ${x.line}`)]);
     return { ok: true, text: `${clip(lines, 300)}\n\n관계:\n${clip(m.relations.filter(r => ids.has(r.from) || ids.has(r.to)).map(r => `${m.byId.get(r.from).name} -${r.type}${r.label ? `(${r.label}${r.multiplicity})` : ""}→ ${m.byId.get(r.to).name} | ${r.source}`), 150)}` };
   },
   async diagram_draft(a) {
@@ -82,7 +84,9 @@ const CALL = {
     const id = String(a.draft_id || "").trim().toUpperCase() || [...drafts.keys()].pop(), r = drafts.get(id);
     if (!r) return { ok: false, text: `초안 ${id || ""} 이 없습니다. diagram_draft 를 먼저 부르고, 돌려받은 초안 번호를 draft_id 에 넣으세요.` };
     if (r.drawn) return { ok: false, text: `초안 ${id} 은 이미 StarUML 에 그렸습니다. 다시 그리면 같은 그림이 또 생기므로 그리지 않았습니다. 사용자가 다시 그려 달라고 했다면 diagram_draft 부터 다시 하세요.` };
-    const { spec: g, ignored } = refine(r.spec, a.labels, a.remove), d = await draw({ ...g, save_as: a.save_as, output_dir: a.output_dir, new_project: a.new_project });
+    const { spec: g, ignored, missing } = refine(r.spec, a.labels, a.remove, a);
+    if (missing.length) return { ok: false, text: `아직 그리지 않았습니다. 레인을 정하지 않은 작업이 있습니다. lanes 의 items 에 아래 번호도 넣고, 나머지 값은 그대로 두고 draft_id="${id}" 로 다시 부르세요.\n- ${missing.join("\n- ")}` };
+    const d = await draw({ ...g, save_as: a.save_as, output_dir: a.output_dir, new_project: a.new_project });
     r.drawn = d.drawn;
     return { ok: d.ok, text: d.text + (ignored.length ? `\n\n반영하지 않은 번호: ${ignored.join(", ")}` : "") };
   },

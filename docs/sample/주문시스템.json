@@ -4,41 +4,19 @@
   "diagrams": [
     {
       "type": "usecase",
-      "name": "유스케이스 - 유스케이스",
+      "boundary": "주문 시스템",
+      "name": "유스케이스 - 전체",
       "actors": [
         {
           "id": "a1",
-          "name": "CUSTOMER"
-        },
-        {
-          "id": "a2",
-          "name": "ADMIN"
-        },
-        {
-          "id": "a3",
-          "name": "스케줄러"
+          "name": "고객"
         }
       ],
       "usecases": [
         {
           "id": "u1",
-          "name": "주문을 생성한다",
+          "name": "상품을 주문한다",
           "source": "src/main/java/com/shop/order/OrderController.java:16"
-        },
-        {
-          "id": "u2",
-          "name": "주문을 취소한다",
-          "source": "src/main/java/com/shop/order/OrderController.java:23"
-        },
-        {
-          "id": "u3",
-          "name": "전체 주문 현황을 조회한다",
-          "source": "src/main/java/com/shop/order/OrderController.java:30"
-        },
-        {
-          "id": "u4",
-          "name": "매일 새벽 재고를 맞춘다",
-          "source": "src/main/java/com/shop/order/StockService.java:12"
         }
       ],
       "links": [
@@ -47,24 +25,6 @@
           "from": "a1",
           "to": "u1",
           "source": "src/main/java/com/shop/order/OrderController.java:16"
-        },
-        {
-          "type": "association",
-          "from": "a1",
-          "to": "u2",
-          "source": "src/main/java/com/shop/order/OrderController.java:23"
-        },
-        {
-          "type": "association",
-          "from": "a2",
-          "to": "u3",
-          "source": "src/main/java/com/shop/order/OrderController.java:30"
-        },
-        {
-          "type": "association",
-          "from": "a3",
-          "to": "u4",
-          "assumed": true
         }
       ]
     },
@@ -74,7 +34,7 @@
       "participants": [
         {
           "id": "actor",
-          "name": "CUSTOMER",
+          "name": "고객",
           "kind": "actor"
         },
         {
@@ -136,8 +96,7 @@
           "type": "call",
           "text": "decrease",
           "source": "src/main/java/com/shop/order/OrderServiceImpl.java:22",
-          "args": "productId, quantity",
-          "loop": "OrderLine line : request.getL…"
+          "args": "productId, quantity"
         },
         {
           "from": "P3",
@@ -160,8 +119,7 @@
           "type": "call",
           "text": "pay",
           "source": "src/main/java/com/shop/order/OrderServiceImpl.java:26",
-          "args": "order.getId(), \"결제 } 문자열\"",
-          "branch": "request.isPrepaid()"
+          "args": "order.getId(), \"결제 } 문자열\""
         },
         {
           "from": "P5",
@@ -200,6 +158,28 @@
           "text": "OrderResponse",
           "source": "src/main/java/com/shop/order/OrderController.java:18"
         }
+      ],
+      "frames": [
+        {
+          "type": "loop",
+          "operands": [
+            {
+              "guard": "주문 항목마다",
+              "first": 4,
+              "last": 6
+            }
+          ]
+        },
+        {
+          "type": "opt",
+          "operands": [
+            {
+              "guard": "선결제 주문",
+              "first": 7,
+              "last": 9
+            }
+          ]
+        }
       ]
     },
     {
@@ -214,44 +194,48 @@
         {
           "id": "D1",
           "kind": "decision",
-          "name": "request.getLines().isEmpty()",
+          "name": "주문 항목이 없는가?",
           "source": "src/main/java/com/shop/order/OrderServiceImpl.java:36"
         },
         {
           "id": "A1",
           "kind": "action",
-          "name": "예외 발생: IllegalArgumentException",
-          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:37"
+          "name": "예외: 주문 항목 없음",
+          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:37",
+          "lane": "L1"
         },
         {
           "id": "D2",
           "kind": "decision",
-          "name": "반복: OrderLine line : request.getLines()",
+          "name": "남은 주문 항목이 있는가?",
           "source": "src/main/java/com/shop/order/OrderServiceImpl.java:21"
         },
         {
           "id": "A2",
           "kind": "action",
-          "name": "StockService.decrease",
-          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:22"
+          "name": "재고를 차감한다",
+          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:22",
+          "lane": "L1"
         },
         {
           "id": "D3",
           "kind": "decision",
-          "name": "request.isPrepaid()",
+          "name": "선결제 주문인가?",
           "source": "src/main/java/com/shop/order/OrderServiceImpl.java:25"
         },
         {
           "id": "A3",
           "kind": "action",
-          "name": "PaymentClient.pay",
-          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:26"
+          "name": "결제를 요청한다",
+          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:26",
+          "lane": "L2"
         },
         {
           "id": "A4",
           "kind": "action",
-          "name": "OrderRepository.save",
-          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:31"
+          "name": "주문을 저장한다",
+          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:31",
+          "lane": "L1"
         },
         {
           "id": "end",
@@ -310,37 +294,23 @@
           "from": "A1",
           "to": "end"
         }
+      ],
+      "lanes": [
+        {
+          "id": "L1",
+          "name": "주문 서버"
+        },
+        {
+          "id": "L2",
+          "name": "결제사"
+        }
       ]
     },
     {
       "type": "class",
       "detail": "full",
-      "name": "클래스 - 클래스 (상세)",
+      "name": "클래스 - 상세",
       "classes": [
-        {
-          "id": "K1",
-          "name": "Order",
-          "kind": "class",
-          "source": "src/main/java/com/shop/order/Order.java:4",
-          "attributes": [
-            {
-              "name": "id",
-              "type": "Long",
-              "visibility": "private"
-            },
-            {
-              "name": "status",
-              "type": "String",
-              "visibility": "private"
-            },
-            {
-              "name": "lines",
-              "type": "List<OrderLine>",
-              "visibility": "private"
-            }
-          ],
-          "operations": []
-        },
         {
           "id": "K6",
           "name": "OrderServiceImpl",
@@ -373,29 +343,25 @@
               "name": "createOrder",
               "params": "request",
               "returns": "OrderResponse",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderServiceImpl.java"
+              "visibility": "public"
             },
             {
               "name": "cancelOrder",
               "params": "id",
               "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderServiceImpl.java"
+              "visibility": "public"
             },
             {
               "name": "findAll",
               "params": "",
               "returns": "List<Order>",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderServiceImpl.java"
+              "visibility": "public"
             },
             {
               "name": "validate",
               "params": "request",
               "returns": "",
-              "visibility": "private",
-              "file": "src/main/java/com/shop/order/OrderServiceImpl.java"
+              "visibility": "private"
             }
           ]
         },
@@ -410,22 +376,19 @@
               "name": "createOrder",
               "params": "request",
               "returns": "OrderResponse",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderService.java"
+              "visibility": "public"
             },
             {
               "name": "cancelOrder",
               "params": "id",
               "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderService.java"
+              "visibility": "public"
             },
             {
               "name": "findAll",
               "params": "",
               "returns": "List<Order>",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderService.java"
+              "visibility": "public"
             }
           ]
         },
@@ -446,22 +409,19 @@
               "name": "create",
               "params": "request",
               "returns": "OrderResponse",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderController.java"
+              "visibility": "public"
             },
             {
               "name": "cancel",
               "params": "id",
               "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderController.java"
+              "visibility": "public"
             },
             {
               "name": "findAll",
               "params": "",
               "returns": "List<Order>",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderController.java"
+              "visibility": "public"
             }
           ]
         },
@@ -476,8 +436,7 @@
               "name": "findByStatus",
               "params": "status",
               "returns": "List<Order>",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderRepository.java"
+              "visibility": "public"
             }
           ]
         },
@@ -498,36 +457,15 @@
               "name": "decrease",
               "params": "productId, quantity",
               "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/StockService.java"
+              "visibility": "public"
             },
             {
               "name": "reconcile",
               "params": "",
               "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/StockService.java"
+              "visibility": "public"
             }
           ]
-        },
-        {
-          "id": "K2",
-          "name": "OrderLine",
-          "kind": "class",
-          "source": "src/main/java/com/shop/order/Order.java:16",
-          "attributes": [
-            {
-              "name": "productId",
-              "type": "Long",
-              "visibility": "private"
-            },
-            {
-              "name": "quantity",
-              "type": "int",
-              "visibility": "private"
-            }
-          ],
-          "operations": []
         },
         {
           "id": "K8",
@@ -540,15 +478,13 @@
               "name": "updateQuantity",
               "params": "productId, quantity",
               "returns": "int",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/StockService.java"
+              "visibility": "public"
             },
             {
               "name": "syncAll",
               "params": "",
               "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/StockService.java"
+              "visibility": "public"
             }
           ]
         },
@@ -569,15 +505,13 @@
               "name": "pay",
               "params": "orderId, memo",
               "returns": "String",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/pay/PaymentClient.java"
+              "visibility": "public"
             },
             {
               "name": "refund",
               "params": "orderId",
               "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/pay/PaymentClient.java"
+              "visibility": "public"
             }
           ]
         }
@@ -588,14 +522,6 @@
           "from": "K6",
           "to": "K5",
           "source": "src/main/java/com/shop/order/OrderServiceImpl.java:4"
-        },
-        {
-          "type": "association",
-          "from": "K1",
-          "to": "K2",
-          "source": "src/main/java/com/shop/order/Order.java:7",
-          "label": "lines",
-          "multiplicity": "*"
         },
         {
           "type": "association",
@@ -636,301 +562,55 @@
           "source": "src/main/java/com/shop/order/StockService.java:5",
           "label": "stockMapper",
           "multiplicity": ""
-        },
-        {
-          "type": "dependency",
-          "from": "K3",
-          "to": "K1",
-          "source": "src/main/java/com/shop/order/OrderController.java:32"
-        },
-        {
-          "type": "dependency",
-          "from": "K4",
-          "to": "K1",
-          "source": "src/main/java/com/shop/order/OrderRepository.java:4"
-        },
-        {
-          "type": "dependency",
-          "from": "K5",
-          "to": "K1",
-          "source": "src/main/java/com/shop/order/OrderService.java:6"
-        },
-        {
-          "type": "dependency",
-          "from": "K6",
-          "to": "K1",
-          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:44"
         }
       ]
     },
     {
       "type": "class",
       "detail": "overview",
-      "name": "클래스 - 클래스 (개략)",
+      "name": "클래스 - 개략",
       "classes": [
-        {
-          "id": "K1",
-          "name": "Order",
-          "kind": "class",
-          "source": "src/main/java/com/shop/order/Order.java:4",
-          "attributes": [
-            {
-              "name": "id",
-              "type": "Long",
-              "visibility": "private"
-            },
-            {
-              "name": "status",
-              "type": "String",
-              "visibility": "private"
-            },
-            {
-              "name": "lines",
-              "type": "List<OrderLine>",
-              "visibility": "private"
-            }
-          ],
-          "operations": []
-        },
         {
           "id": "K6",
           "name": "OrderServiceImpl",
           "kind": "class",
-          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:4",
-          "attributes": [
-            {
-              "name": "orderRepository",
-              "type": "OrderRepository",
-              "visibility": "private"
-            },
-            {
-              "name": "paymentClient",
-              "type": "PaymentClient",
-              "visibility": "private"
-            },
-            {
-              "name": "stockService",
-              "type": "StockService",
-              "visibility": "private"
-            },
-            {
-              "name": "retryCount",
-              "type": "int",
-              "visibility": "private"
-            }
-          ],
-          "operations": [
-            {
-              "name": "createOrder",
-              "params": "request",
-              "returns": "OrderResponse",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderServiceImpl.java"
-            },
-            {
-              "name": "cancelOrder",
-              "params": "id",
-              "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderServiceImpl.java"
-            },
-            {
-              "name": "findAll",
-              "params": "",
-              "returns": "List<Order>",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderServiceImpl.java"
-            },
-            {
-              "name": "validate",
-              "params": "request",
-              "returns": "",
-              "visibility": "private",
-              "file": "src/main/java/com/shop/order/OrderServiceImpl.java"
-            }
-          ]
+          "source": "src/main/java/com/shop/order/OrderServiceImpl.java:4"
         },
         {
           "id": "K5",
           "name": "OrderService",
           "kind": "interface",
-          "source": "src/main/java/com/shop/order/OrderService.java:3",
-          "attributes": [],
-          "operations": [
-            {
-              "name": "createOrder",
-              "params": "request",
-              "returns": "OrderResponse",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderService.java"
-            },
-            {
-              "name": "cancelOrder",
-              "params": "id",
-              "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderService.java"
-            },
-            {
-              "name": "findAll",
-              "params": "",
-              "returns": "List<Order>",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderService.java"
-            }
-          ]
+          "source": "src/main/java/com/shop/order/OrderService.java:3"
         },
         {
           "id": "K3",
           "name": "OrderController",
           "kind": "class",
-          "source": "src/main/java/com/shop/order/OrderController.java:8",
-          "attributes": [
-            {
-              "name": "orderService",
-              "type": "OrderService",
-              "visibility": "private"
-            }
-          ],
-          "operations": [
-            {
-              "name": "create",
-              "params": "request",
-              "returns": "OrderResponse",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderController.java"
-            },
-            {
-              "name": "cancel",
-              "params": "id",
-              "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderController.java"
-            },
-            {
-              "name": "findAll",
-              "params": "",
-              "returns": "List<Order>",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderController.java"
-            }
-          ]
+          "source": "src/main/java/com/shop/order/OrderController.java:8"
         },
         {
           "id": "K4",
           "name": "OrderRepository",
           "kind": "interface",
-          "source": "src/main/java/com/shop/order/OrderRepository.java:3",
-          "attributes": [],
-          "operations": [
-            {
-              "name": "findByStatus",
-              "params": "status",
-              "returns": "List<Order>",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/OrderRepository.java"
-            }
-          ]
+          "source": "src/main/java/com/shop/order/OrderRepository.java:3"
         },
         {
           "id": "K7",
           "name": "StockService",
           "kind": "class",
-          "source": "src/main/java/com/shop/order/StockService.java:4",
-          "attributes": [
-            {
-              "name": "stockMapper",
-              "type": "StockMapper",
-              "visibility": "private"
-            }
-          ],
-          "operations": [
-            {
-              "name": "decrease",
-              "params": "productId, quantity",
-              "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/StockService.java"
-            },
-            {
-              "name": "reconcile",
-              "params": "",
-              "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/StockService.java"
-            }
-          ]
-        },
-        {
-          "id": "K2",
-          "name": "OrderLine",
-          "kind": "class",
-          "source": "src/main/java/com/shop/order/Order.java:16",
-          "attributes": [
-            {
-              "name": "productId",
-              "type": "Long",
-              "visibility": "private"
-            },
-            {
-              "name": "quantity",
-              "type": "int",
-              "visibility": "private"
-            }
-          ],
-          "operations": []
+          "source": "src/main/java/com/shop/order/StockService.java:4"
         },
         {
           "id": "K8",
           "name": "StockMapper",
           "kind": "interface",
-          "source": "src/main/java/com/shop/order/StockService.java:19",
-          "attributes": [],
-          "operations": [
-            {
-              "name": "updateQuantity",
-              "params": "productId, quantity",
-              "returns": "int",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/StockService.java"
-            },
-            {
-              "name": "syncAll",
-              "params": "",
-              "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/order/StockService.java"
-            }
-          ]
+          "source": "src/main/java/com/shop/order/StockService.java:19"
         },
         {
           "id": "K9",
           "name": "PaymentClient",
           "kind": "class",
-          "source": "src/main/java/com/shop/pay/PaymentClient.java:4",
-          "attributes": [
-            {
-              "name": "restTemplate",
-              "type": "RestTemplate",
-              "visibility": "private"
-            }
-          ],
-          "operations": [
-            {
-              "name": "pay",
-              "params": "orderId, memo",
-              "returns": "String",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/pay/PaymentClient.java"
-            },
-            {
-              "name": "refund",
-              "params": "orderId",
-              "returns": "",
-              "visibility": "public",
-              "file": "src/main/java/com/shop/pay/PaymentClient.java"
-            }
-          ]
+          "source": "src/main/java/com/shop/pay/PaymentClient.java:4"
         }
       ],
       "relations": [
@@ -939,14 +619,6 @@
           "from": "K6",
           "to": "K5",
           "source": "src/main/java/com/shop/order/OrderServiceImpl.java:4"
-        },
-        {
-          "type": "association",
-          "from": "K1",
-          "to": "K2",
-          "source": "src/main/java/com/shop/order/Order.java:7",
-          "label": "lines",
-          "multiplicity": "*"
         },
         {
           "type": "association",

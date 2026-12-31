@@ -3,10 +3,12 @@
 const TYPES = ["usecase", "sequence", "activity", "class"];
 const TYPE_LABEL = { usecase: "유스케이스", sequence: "시퀀스", activity: "활동", class: "클래스" };
 const MSG = ["request", "call", "async", "return", "create", "destroy"];
-const LINK = ["association", "include", "extend", "generalization"];
-const NODE = ["start", "action", "decision", "end"];
-const CLASS_KIND = ["class", "interface", "enum", "module"];
-const RELATION = ["association", "aggregation", "composition", "generalization", "realization", "dependency"];
+const LINK = ["association", "include", "extend", "generalization", "dependency"];
+const FRAME = ["alt", "opt", "loop", "par", "break", "critical", "neg", "strict", "seq", "assert", "ignore", "consider"];
+const MULTI = ["alt", "par", "strict", "seq"]; // 칸이 둘 이상인 상자
+const NODE = ["start", "action", "sub", "decision", "merge", "fork", "join", "object", "send", "receive", "end", "flowend"];
+const CLASS_KIND = ["class", "interface", "enum", "module", "signal", "exception", "package", "subsystem", "object"];
+const RELATION = ["association", "aggregation", "composition", "generalization", "realization", "dependency", "link", "connector"];
 const LIMIT = { participants: 10, messages: 30, usecases: 15, nodes: 35, classes: 20 };
 
 const str = (description, extra) => ({ type: "string", description, ...extra });
@@ -27,21 +29,33 @@ const DIAGRAM = obj({
     from: str("보내는 id"), to: str("받는 id"),
     type: str("request=액터나 HTTP 요청, call=동기 호출, async=비동기 호출, return=응답", { enum: MSG }),
     text: str("call은 괄호 없는 실제 메서드명, request는 'POST /orders', return은 반환 타입"),
-    args: str("인자 이름"), branch: str("실행 조건. 예: 재고 있음"), loop: str("반복 조건"), source: SOURCE, assumed: ASSUMED
+    args: str("인자 이름"), branch: str("frames 를 쓰지 않을 때의 실행 조건. 예: 재고 있음"), loop: str("frames 를 쓰지 않을 때의 반복 조건"), source: SOURCE, assumed: ASSUMED
   }, ["from", "to", "type", "text"]), "sequence 전용. 실행 순서대로"),
+  frames: list(obj({
+    type: str("alt=여러 갈래, opt=조건 하나, loop=반복, par=동시에, break=중단, critical=끼어들 수 없음, 그 밖은 UML 의미 그대로", { enum: FRAME }),
+    operands: list(obj({ guard: str("조건. 예: 선결제 주문, 주문 항목마다, 그 외"), first: { type: "integer", description: "첫 메시지 번호(1부터)" }, last: { type: "integer", description: "마지막 메시지 번호" } }, ["guard", "first", "last"]), "alt, par, strict, seq 는 이어지는 칸 둘 이상, 나머지는 하나")
+  }, ["type", "operands"]), "sequence 전용. 조건·반복 상자. 안쪽 상자는 바깥 상자의 한 갈래 안에 들어가야 함. 생략하면 메시지의 branch, loop 로 만듦"),
+  frame: str("sequence 전용. 선택. 전체를 감싸는 sd 프레임의 이름"),
+  boundary: str("usecase 전용. 선택. 유스케이스를 감싸는 시스템 경계의 이름"),
   actors: list(obj({ id: str("짧은 고유 id"), name: str("시스템 밖의 역할 또는 외부 시스템"), side: str("외부 시스템은 right", { enum: ["left", "right"] }), source: SOURCE, assumed: ASSUMED }, ["id", "name"]), "usecase 전용"),
-  usecases: list(obj({ id: str("짧은 고유 id"), name: str("사용자 목표. 예: 주문을 취소한다"), source: SOURCE, assumed: ASSUMED }, ["id", "name"]), "usecase 전용"),
-  links: list(obj({ type: str("관계", { enum: LINK }), from: str("include는 기본, extend는 확장하는 쪽, generalization은 하위"), to: str("상대 id"), source: SOURCE, assumed: ASSUMED }, ["type", "from", "to"]), "usecase 전용"),
-  nodes: list(obj({ id: str("짧은 고유 id"), kind: str("종류. start 하나, end 하나 이상", { enum: NODE }), name: str("작업은 '재고를 차감한다', 분기는 '선결제인가?'"), source: SOURCE, assumed: ASSUMED }, ["id", "kind", "name"]), "activity 전용"),
+  usecases: list(obj({ id: str("짧은 고유 id"), name: str("사용자 목표. 예: 주문을 취소한다"), kind: str("package 는 유스케이스 묶음", { enum: ["usecase", "package"] }), source: SOURCE, assumed: ASSUMED }, ["id", "name"]), "usecase 전용"),
+  links: list(obj({ type: str("관계", { enum: LINK }), from: str("include는 기본, extend는 확장하는 쪽, generalization은 하위"), to: str("상대 id"), directed: bool("association 에 화살표를 붙이려면 true"), source: SOURCE, assumed: ASSUMED }, ["type", "from", "to"]), "usecase 전용"),
+  nodes: list(obj({ id: str("짧은 고유 id"), kind: str("start 하나와 end 하나 이상. action=작업, sub=하위 활동, decision=분기, merge=갈래가 다시 만남, fork/join=동시에 시작하고 모으는 막대, object=주고받는 데이터, send/receive=신호를 보냄/받음, flowend=이 흐름만 끝남", { enum: NODE }), name: str("작업은 '재고를 차감한다', 분기는 '선결제인가?'. start, end, merge, fork, join, flowend 는 생략 가능"), lane: str("lanes 의 id"), source: SOURCE, assumed: ASSUMED }, ["id", "kind"]), "activity 전용"),
+  lanes: list(obj({ id: str("짧은 고유 id"), name: str("담당자나 시스템 이름") }, ["id", "name"]), "activity 전용. 선택. 스윔레인. lane 을 적지 않은 노드는 앞 노드와 같은 레인에 들어감"),
+  lane_direction: str("스윔레인 방향(기본 vertical)", { enum: ["vertical", "horizontal"] }),
   flows: list(obj({ from: str("앞 id"), to: str("다음 id"), guard: str("분기에서 나가는 조건. 예: 예, 아니오") }, ["from", "to"]), "activity 전용"),
   detail: str("class 전용. overview=이름과 관계만(개략), full=속성과 메서드까지(상세, 기본)", { enum: ["overview", "full"] }),
   classes: list(obj({
     id: str("짧은 고유 id"), name: str("실제 클래스명"), kind: str("종류", { enum: CLASS_KIND }), source: SOURCE, assumed: ASSUMED,
     attributes: list(obj({ name: str("실제 필드명"), type: str("타입"), visibility: VISIBILITY }, ["name"])),
     operations: list(obj({ name: str("실제 메서드명"), params: str("매개변수 이름. 쉼표로 구분"), returns: str("반환 타입"), visibility: VISIBILITY, file: str("구현이 클래스와 다른 파일에 있을 때 그 상대경로") }, ["name"])),
+    literals: list(str("값 이름"), "enum 전용. 열거형의 값"),
+    ports: list(obj({ id: str("짧은 고유 id"), name: str("포트 이름") }, ["id", "name"]), "선택. 테두리에 붙는 포트. connector 하나로 다른 클래스의 포트와 이음"),
+    parts: list(obj({ id: str("짧은 고유 id"), name: str("실제 필드명"), type: str("타입") }, ["id", "name"]), "선택. 클래스 안에 그리는 내부 구성 요소"),
     role: str("클래스의 책임. StarUML 의 설명란에 들어감")
   }, ["id", "name"]), "class 전용"),
-  relations: list(obj({ type: str("관계", { enum: RELATION }), from: str("가진 쪽·하위·사용하는 쪽 id"), to: str("상대 id"), label: str("필드명"), multiplicity: str("예: *"), source: SOURCE, assumed: ASSUMED }, ["type", "from", "to"]), "class 전용")
+  relations: list(obj({ type: str("link=object 끼리, connector=포트끼리 또는 같은 클래스의 parts 끼리", { enum: RELATION }), from: str("가진 쪽·하위·사용하는 쪽 id"), to: str("상대 id"), label: str("필드명"), multiplicity: str("예: *"), directed: bool("연관 계열에서 화살표를 빼려면 false"), via: str("연관 클래스의 id. association 계열만"), source: SOURCE, assumed: ASSUMED }, ["type", "from", "to"]), "class 전용"),
+  notes: list(obj({ text: str("메모 내용"), target: str("붙일 대상의 id. 시퀀스는 m3 처럼 메시지 번호. 생략하면 연결선 없이 둠") }, ["text"]), "선택. 메모")
 }, ["type", "name"]);
 
 const SPEC = obj({
@@ -51,4 +65,4 @@ const SPEC = obj({
   new_project: bool("true면 새 StarUML 프로젝트에 그림. 저장하지 않은 변경이 있으면 중단")
 }, ["project_root", "model", "diagrams"]);
 
-module.exports = { TYPES, TYPE_LABEL, MSG, LINK, NODE, CLASS_KIND, RELATION, LIMIT, SPEC, ROOT, str, bool, obj, list };
+module.exports = { TYPES, TYPE_LABEL, MSG, FRAME, MULTI, LINK, NODE, CLASS_KIND, RELATION, LIMIT, SPEC, ROOT, str, bool, obj, list };

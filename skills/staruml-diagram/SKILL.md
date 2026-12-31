@@ -15,8 +15,16 @@ description: StarUML 5.0.2에 UML 다이어그램(유스케이스, 시퀀스, �
 
 ```
 diagram_draft  {"project_root": "C:\\work\\shop", "types": ["sequence"], "entries": ["E1"]}
-staruml_draw   {"draft_id": "D1", "labels": {"1.m7": "선결제 주문"}}
+staruml_draw   {"draft_id": "D1", "labels": {"1.f2": "선결제 주문"}}
 ```
+
+## 더 넣을 수 있는 것
+
+- 시퀀스의 조건과 반복은 초안에 `f` 번호로 나오고 alt·opt·loop 상자로 그려집니다.
+- 메모: `staruml_draw`의 `notes`. 예: `[{"target": "1.m4", "text": "재고가 모자라면 예외"}]`
+- 스윔레인: `staruml_draw`의 `lanes`. 예: `[{"name": "주문 서버", "items": ["2.A1", "2.A2"]}, {"name": "결제사", "items": ["2.A3"]}]`. 작업(`A` 번호)은 빠짐없이 넣습니다.
+- 초안에 없는 항목은 `staruml_draw_custom`으로 그립니다: include·extend, 비동기·생성·소멸 메시지, par·break 상자, sd 프레임, 하위 활동, 동시 실행 막대, 객체 흐름, 신호, 포트, 파트, 연관 클래스, 패키지, 객체와 링크.
+- 컴포넌트, 배치, 상태, 협력 다이어그램은 그리지 못합니다. 요청받으면 그렇다고 알립니다.
 
 ## 하지 말 것
 
